@@ -3,15 +3,14 @@ import {
   type Clip,
   type ColorAdjust,
   type CubeLut,
-  type CurvePoint,
   type CutroomProject,
   type MaskConfig,
-  applyHslToRgb,
+  applyColorGradeToRgb,
   clipEnd,
   evalKeyframes,
   getClipMasks,
-  hasHslAdjust,
   parseCubeLut,
+  prepareColorGrade,
   rt,
   rtToSeconds,
   sampleCubeLut,
@@ -113,128 +112,43 @@ const BLEND_MAP: Record<string, GlobalCompositeOperation> = {
   multiply: 'multiply',
 };
 
-function buildCurveLut(pts?: CurvePoint[]): Uint8Array | null {
-  if (!pts || pts.length < 2) return null;
-  const sorted = [...pts].sort((a, b) => a[0] - b[0]);
-  const isIdentity = sorted.every(([x, y]) => Math.abs(x - y) < 0.004);
-  if (isIdentity) return null;
-  const lut = new Uint8Array(256);
-  for (let i = 0; i < 256; i++) {
-    const x = i / 255;
-    let y = x;
-    if (x <= sorted[0]![0]) y = sorted[0]![1];
-    else if (x >= sorted[sorted.length - 1]![0]) y = sorted[sorted.length - 1]![1];
-    else {
-      for (let j = 0; j < sorted.length - 1; j++) {
-        const a = sorted[j]!;
-        const b = sorted[j + 1]!;
-        if (x >= a[0] && x <= b[0]) {
-          const t = (x - a[0]) / Math.max(0.0001, b[0] - a[0]);
-          y = a[1] + (b[1] - a[1]) * t;
-          break;
-        }
-      }
-    }
-    lut[i] = Math.max(0, Math.min(255, Math.round(y * 255)));
-  }
-  return lut;
-}
-
-function hasPixelColorAdjust(c: ColorAdjust, cubeLut: CubeLut | null): boolean {
-  if (cubeLut && (c.lutIntensity ?? 1) > 0.005) return true;
-  if (c.temperature || c.tint || c.white || c.black || c.vibrance || c.highlights || c.shadows || c.grain) return true;
-  if (c.curves && (c.curves.l || c.curves.r || c.curves.g || c.curves.b)) return true;
-  if (c.wheels) {
-    const w = c.wheels;
-    if ([...w.shadows, ...w.midtones, ...w.highlights, ...w.offset].some((v) => Math.abs(v) > 0.002)) return true;
-  }
-  if (hasHslAdjust(c.hsl)) return true;
-  return false;
-}
-
 function applyPixelColorPass(ctx: CanvasRenderingContext2D, w: number, h: number, c: ColorAdjust, cubeLut: CubeLut | null) {
-  if (!hasPixelColorAdjust(c, cubeLut)) return;
-  const lutL = buildCurveLut(c.curves?.l);
-  const lutR = buildCurveLut(c.curves?.r);
-  const lutG = buildCurveLut(c.curves?.g);
-  const lutB = buildCurveLut(c.curves?.b);
-  const wi = c.wheels?.intensity ?? 1;
-  const ws = c.wheels?.shadows ?? [0, 0, 0];
-  const wm = c.wheels?.midtones ?? [0, 0, 0];
-  const wh = c.wheels?.highlights ?? [0, 0, 0];
-  const wo = c.wheels?.offset ?? [0, 0, 0];
-  const temp = c.temperature * 30;
-  const tint = c.tint * 25;
-  const levelShift = ((c.white ?? 0) + (c.black ?? 0)) * 22;
-  const vib = c.vibrance ?? 0;
+  const grade = prepareColorGrade(c);
   const grainAmp = (c.grain ?? 0) * 26;
-  const hslOn = hasHslAdjust(c.hsl);
   const lutInt = cubeLut ? Math.max(0, Math.min(1, c.lutIntensity ?? 1)) : 0;
+  if (!grade.active && grainAmp <= 0.1 && !(cubeLut && lutInt > 0.005)) return;
 
   const img = ctx.getImageData(0, 0, w, h);
   const d = img.data;
   for (let i = 0; i < d.length; i += 4) {
     if (d[i + 3] === 0) continue;
-    let r = d[i]!;
-    let g = d[i + 1]!;
-    let b = d[i + 2]!;
+    let r = d[i]! / 255;
+    let g = d[i + 1]! / 255;
+    let b = d[i + 2]! / 255;
 
-    // White/black, temp/tint, highlights/shadows, and 4-way wheels
-    const lum = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
-    const wS = (1 - lum) * (1 - lum);
-    const wM = 4 * lum * (1 - lum);
-    const wH = lum * lum;
-    const hsShift = (c.shadows * wS + c.highlights * wH) * 45;
-    r += levelShift + temp + hsShift + (ws[0] * wS + wm[0] * wM + wh[0] * wH + wo[0] * 0.5) * 255 * wi;
-    g += levelShift + tint + hsShift + (ws[1] * wS + wm[1] * wM + wh[1] * wH + wo[1] * 0.5) * 255 * wi;
-    b += levelShift - temp + hsShift + (ws[2] * wS + wm[2] * wM + wh[2] * wH + wo[2] * 0.5) * 255 * wi;
-
-    // Vibrance (boosts less-saturated pixels more)
-    if (vib) {
-      const mx = Math.max(r, g, b);
-      const mn = Math.min(r, g, b);
-      const sat = mx > 0 ? (mx - mn) / mx : 0;
-      const amt = vib * (1 - sat);
-      const avg = (r + g + b) / 3;
-      r += (r - avg) * amt;
-      g += (g - avg) * amt;
-      b += (b - avg) * amt;
+    if (grade.active) {
+      [r, g, b] = applyColorGradeToRgb(r, g, b, grade);
     }
 
-    // 8-band HSL secondary color shift (shared math with @cutroom/core FFmpeg 3D LUT export)
-    if (hslOn && c.hsl) {
-      const [hr, hg, hb] = applyHslToRgb(r / 255, g / 255, b / 255, c.hsl);
-      r = hr * 255;
-      g = hg * 255;
-      b = hb * 255;
-    }
-
-    r = Math.max(0, Math.min(255, Math.round(r)));
-    g = Math.max(0, Math.min(255, Math.round(g)));
-    b = Math.max(0, Math.min(255, Math.round(b)));
-
-    if (lutL) { r = lutL[r]!; g = lutL[g]!; b = lutL[b]!; }
-    if (lutR) r = lutR[r]!;
-    if (lutG) g = lutG[g]!;
-    if (lutB) b = lutB[b]!;
-
-    // Live .cube 3D LUT preview (matches FFmpeg lut3d + mix)
     if (cubeLut && lutInt > 0.005) {
-      const [lr, lg, lb] = sampleCubeLut(cubeLut, r / 255, g / 255, b / 255);
+      const [lr, lg, lb] = sampleCubeLut(cubeLut, r, g, b);
       const inv = 1 - lutInt;
-      r = Math.round(r * inv + lr * 255 * lutInt);
-      g = Math.round(g * inv + lg * 255 * lutInt);
-      b = Math.round(b * inv + lb * 255 * lutInt);
+      r = r * inv + lr * lutInt;
+      g = g * inv + lg * lutInt;
+      b = b * inv + lb * lutInt;
     }
 
+    let ri = r * 255;
+    let gi = g * 255;
+    let bi = b * 255;
     if (grainAmp > 0.1) {
       const n = (((Math.imul(i + 1, 2654435761) >>> 24) / 255) - 0.5) * grainAmp;
-      r = Math.max(0, Math.min(255, r + n));
-      g = Math.max(0, Math.min(255, g + n));
-      b = Math.max(0, Math.min(255, b + n));
+      ri += n; gi += n; bi += n;
     }
 
-    d[i] = r; d[i + 1] = g; d[i + 2] = b;
+    d[i] = Math.max(0, Math.min(255, Math.round(ri)));
+    d[i + 1] = Math.max(0, Math.min(255, Math.round(gi)));
+    d[i + 2] = Math.max(0, Math.min(255, Math.round(bi)));
   }
   ctx.putImageData(img, 0, 0);
 }
@@ -426,26 +340,10 @@ export function PreviewCanvas({
 
       if (clip.kind === 'audio') continue;
 
-      // Live independent adjustment layer overlay (kind === 'effect')
+      // Live independent adjustment layer overlay (kind === 'effect', shared RGB kernel with export)
       if (clip.kind === 'effect') {
         const c = clip.color;
-        if (c.brightness || c.contrast || c.saturation) {
-          ctx.save();
-          const b = 1 + c.brightness;
-          const ct = 1 + c.contrast;
-          const sat = Math.max(0, 1 + c.saturation);
-          ctx.filter = `brightness(${b}) contrast(${ct}) saturate(${sat})`;
-          ctx.drawImage(canvas, 0, 0);
-          ctx.restore();
-        }
         applyPixelColorPass(ctx, previewW, previewH, c, c.lutPath ? (lutCacheRef.current.get(c.lutPath) ?? null) : null);
-        if (c.fade && c.fade > 0) {
-          ctx.save();
-          ctx.globalAlpha = Math.min(0.45, c.fade * 0.35);
-          ctx.fillStyle = '#9ca3af';
-          ctx.fillRect(0, 0, previewW, previewH);
-          ctx.restore();
-        }
         continue;
       }
 
@@ -521,11 +419,8 @@ export function PreviewCanvas({
       const sctx = scratch.getContext('2d')!;
       sctx.clearRect(0, 0, previewW, previewH);
       sctx.save();
-      const b = 1 + clip.color.brightness;
-      const ct = 1 + clip.color.contrast;
-      const sat = Math.max(0, 1 + clip.color.saturation);
       const blurPx = clip.color.blur * 14;
-      sctx.filter = `brightness(${b}) contrast(${ct}) saturate(${sat})${blurPx > 0.1 ? ` blur(${blurPx.toFixed(1)}px)` : ''}`;
+      sctx.filter = blurPx > 0.1 ? `blur(${blurPx.toFixed(1)}px)` : 'none';
       sctx.translate(cx, cy);
       sctx.rotate((rot * Math.PI) / 180);
       sctx.scale((clip.transform.mirrorX ? -1 : 1) * scaleX, (clip.transform.mirrorY ? -1 : 1) * scaleY);
@@ -594,14 +489,6 @@ export function PreviewCanvas({
         grd.addColorStop(1, `rgba(0,0,0,${Math.min(0.9, clip.color.vignette).toFixed(2)})`);
         ctx.fillStyle = grd;
         ctx.fillRect(0, 0, previewW, previewH);
-      }
-
-      if (clip.color.fade && clip.color.fade > 0) {
-        ctx.save();
-        ctx.globalAlpha = Math.min(0.45, clip.color.fade * 0.35);
-        ctx.fillStyle = '#9ca3af';
-        ctx.fillRect(0, 0, previewW, previewH);
-        ctx.restore();
       }
       if (clip.id === selectedClipId) {
         selectedBox = { cx, cy, w: dw * Math.abs(scaleX), h: dh * Math.abs(scaleY), rot, mask: activeMasks[0] };

@@ -9,9 +9,9 @@ import {
   clipEnd,
   exportProjectToAss,
   exportProjectToSrt,
-  generateHslCubeLutContent,
+  generateColorCubeLutContent,
   getClipMasks,
-  hasHslAdjust,
+  hasColorGrade,
   projectDuration,
   rtToSeconds,
   trackVisualRank,
@@ -235,52 +235,11 @@ function writeVectorMaskPgm(filePath: string, m: MaskConfig, w: number, h: numbe
   return true;
 }
 
-function buildColorFilterChain(c: ColorAdjust): string[] {
+function buildSpatialColorFilterChain(c: ColorAdjust): string[] {
   const f: string[] = [];
-  const effBright = c.brightness + (c.white ?? 0) * 0.08 + (c.black ?? 0) * 0.08;
-  const effSat = Math.max(0, 1 + c.saturation);
-  if (effBright || c.contrast || c.saturation) {
-    f.push(`eq=brightness=${effBright.toFixed(3)}:contrast=${(1 + c.contrast).toFixed(3)}:saturation=${effSat.toFixed(3)}`);
-  }
-  if (c.vibrance) {
-    f.push(`vibrance=intensity=${Math.max(-2, Math.min(2, c.vibrance)).toFixed(3)}`);
-  }
-  if (c.temperature || c.tint || c.highlights || c.shadows || c.wheels) {
-    const wi = c.wheels?.intensity ?? 1;
-    const ws = c.wheels?.shadows ?? [0, 0, 0];
-    const wm = c.wheels?.midtones ?? [0, 0, 0];
-    const wh = c.wheels?.highlights ?? [0, 0, 0];
-    const wo = c.wheels?.offset ?? [0, 0, 0];
-    const rs = c.temperature * 0.25 + c.shadows * 0.1 + (ws[0] + wo[0] * 0.5) * wi;
-    const gs = c.tint * 0.25 + (ws[1] + wo[1] * 0.5) * wi;
-    const bs = -c.temperature * 0.25 + (ws[2] + wo[2] * 0.5) * wi;
-    const rm = (wm[0] + wo[0] * 0.5) * wi;
-    const gm = (wm[1] + wo[1] * 0.5) * wi;
-    const bm = (wm[2] + wo[2] * 0.5) * wi;
-    const rh = c.highlights * 0.15 + (wh[0] + wo[0] * 0.5) * wi;
-    const gh = c.highlights * 0.15 + (wh[1] + wo[1] * 0.5) * wi;
-    const bh = c.highlights * 0.15 + (wh[2] + wo[2] * 0.5) * wi;
-    f.push(`colorbalance=rs=${rs.toFixed(3)}:gs=${gs.toFixed(3)}:bs=${bs.toFixed(3)}:rm=${rm.toFixed(3)}:gm=${gm.toFixed(3)}:bm=${bm.toFixed(3)}:rh=${rh.toFixed(3)}:gh=${gh.toFixed(3)}:bh=${bh.toFixed(3)}`);
-  }
-  if (c.curves) {
-    const fmt = (pts?: Array<[number, number]>) =>
-      pts && pts.length >= 2
-        ? [...pts].sort((a, b) => a[0] - b[0]).map(([x, y]) => `${Math.max(0, Math.min(1, x)).toFixed(3)}/${Math.max(0, Math.min(1, y)).toFixed(3)}`).join(' ')
-        : '';
-    const parts: string[] = [];
-    const ml = fmt(c.curves.l); if (ml) parts.push(`m='${ml}'`);
-    const rl = fmt(c.curves.r); if (rl) parts.push(`r='${rl}'`);
-    const gl = fmt(c.curves.g); if (gl) parts.push(`g='${gl}'`);
-    const bl = fmt(c.curves.b); if (bl) parts.push(`b='${bl}'`);
-    if (parts.length > 0) f.push(`curves=${parts.join(':')}`);
-  }
   if (c.sharpness > 0) f.push(`unsharp=5:5:${(c.sharpness * 2).toFixed(2)}`);
   if (c.clarity && c.clarity > 0) f.push(`unsharp=7:7:${(c.clarity * 1.1).toFixed(2)}`);
   if (c.blur > 0) f.push(`boxblur=${Math.max(1, Math.round(c.blur * 12))}:1`);
-  if (c.fade && c.fade > 0) {
-    const lift = Math.min(0.25, c.fade * 0.22).toFixed(3);
-    f.push(`curves=all='0/${lift} 1/1'`);
-  }
   if (c.grain && c.grain > 0) {
     f.push(`noise=alls=${Math.round(c.grain * 24)}:allf=t`);
   }
@@ -392,8 +351,8 @@ function buildVideoFiltersForClip(clip: Clip, outW: number, outH: number, fps: n
   if (clip.transform.mirrorX) f.push('hflip');
   if (clip.transform.mirrorY) f.push('vflip');
 
-  // Color grading (shared with independent adjustment layers)
-  f.push(...buildColorFilterChain(clip.color));
+  // Spatial/temporal color filters (non-spatial grade runs via unified 33^3 .cube 3D LUT in exportProject)
+  f.push(...buildSpatialColorFilterChain(clip.color));
 
   // Chroma key matting
   if (clip.chromaKey.enabled) {
@@ -555,24 +514,24 @@ export async function exportProject(project: CutroomProject, options: ExportOpti
     const enableEnd = Math.min(totalDur, clipStart + clipDur);
 
     if (clip.kind === 'effect') {
-      const cf = buildColorFilterChain(clip.color);
+      const cf = buildSpatialColorFilterChain(clip.color);
       const hasLut = Boolean(clip.color.lutPath && fs.existsSync(clip.color.lutPath));
-      const hasHsl = hasHslAdjust(clip.color.hsl);
-      if (cf.length === 0 && !hasLut && !hasHsl) continue;
-      let hslLutPath: string | undefined;
-      if (hasHsl) {
-        hslLutPath = `${outAbs}.tmp.hsl_adj_${i}.cube`;
-        fs.writeFileSync(hslLutPath, generateHslCubeLutContent(clip.color.hsl!, 33), 'utf8');
-        tempFiles.push(hslLutPath);
+      const hasGrade = hasColorGrade(clip.color);
+      if (cf.length === 0 && !hasLut && !hasGrade) continue;
+      let gradeLutPath: string | undefined;
+      if (hasGrade) {
+        gradeLutPath = `${outAbs}.tmp.grade_adj_${i}.cube`;
+        fs.writeFileSync(gradeLutPath, generateColorCubeLutContent(clip.color, 33), 'utf8');
+        tempFiles.push(gradeLutPath);
       }
       const nextLabel = `adj${i}`;
       const baseSplitA = `adjA${i}`;
       const baseSplitB = `adjB${i}`;
       const graded = `adjG${i}`;
       const extraLuts: string[] = [];
-      if (hslLutPath) extraLuts.push(`lut3d='${escapeFfmpegFilterPath(hslLutPath)}'`);
+      if (gradeLutPath) extraLuts.push(`lut3d='${escapeFfmpegFilterPath(gradeLutPath)}'`);
       if (hasLut) extraLuts.push(`lut3d='${escapeFfmpegFilterPath(clip.color.lutPath!)}'`);
-      const chainAll = [...cf, ...extraLuts].join(',');
+      const chainAll = [...extraLuts, ...cf].join(',');
       fc.push(`[${lastVideoLabel}]split=2[${baseSplitA}][${baseSplitB}]`);
       fc.push(`[${baseSplitB}]${chainAll}[${graded}]`);
       fc.push(`[${baseSplitA}][${graded}]overlay=enable='between(t,${enableStart.toFixed(3)},${enableEnd.toFixed(3)})'[${nextLabel}]`);
@@ -618,14 +577,14 @@ export async function exportProject(project: CutroomProject, options: ExportOpti
       fc.push(`[${idx}:v]${vFilters.join(',')}[${curLabel}]`);
     }
 
-    // 8-band HSL selective color baked into a temporary 33^3 .cube LUT
-    if (hasHslAdjust(clip.color.hsl)) {
-      const hslLutPath = `${outAbs}.tmp.hsl_${i}.cube`;
-      fs.writeFileSync(hslLutPath, generateHslCubeLutContent(clip.color.hsl!, 33), 'utf8');
-      tempFiles.push(hslLutPath);
-      const nextHsl = `vhsl${i}`;
-      fc.push(`[${curLabel}]lut3d='${escapeFfmpegFilterPath(hslLutPath)}'[${nextHsl}]`);
-      curLabel = nextHsl;
+    // Unified non-spatial color grade baked into a single 33^3 .cube 3D LUT (exact Canvas parity)
+    if (hasColorGrade(clip.color)) {
+      const gradeLutPath = `${outAbs}.tmp.grade_${i}.cube`;
+      fs.writeFileSync(gradeLutPath, generateColorCubeLutContent(clip.color, 33), 'utf8');
+      tempFiles.push(gradeLutPath);
+      const nextGrade = `vgrd${i}`;
+      fc.push(`[${curLabel}]lut3d='${escapeFfmpegFilterPath(gradeLutPath)}'[${nextGrade}]`);
+      curLabel = nextGrade;
     }
 
     // Optional .cube LUT with intensity blending

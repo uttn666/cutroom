@@ -306,12 +306,12 @@ export function App() {
     };
   }, [playing, project, screen]);
 
-  // Sync playhead immediately when playback stops
+  // Sync playhead & humanInteracting immediately on play/pause transitions
   const playheadRef = useRef(playhead);
   playheadRef.current = playhead;
   useEffect(() => {
-    if (!playing && screen === 'editor') {
-      postViewState({ playheadSeconds: Number(playheadRef.current.toFixed(3)) });
+    if (screen === 'editor') {
+      postViewState({ playheadSeconds: Number(playheadRef.current.toFixed(3)), humanInteracting: playing });
     }
   }, [playing, screen]);
 
