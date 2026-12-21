@@ -189,6 +189,7 @@ server.tool(
     maxWidth: z.number().int().min(160).max(1280).optional(),
     composite: z.boolean().default(true),
     includeImage: z.boolean().default(true),
+    editSessionId: z.string().optional().describe('Inspect an uncommitted staged edit session draft instead of the committed timeline.'),
   },
   async (params) => {
     try {

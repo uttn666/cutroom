@@ -5,6 +5,7 @@ import {
   auditTimeline,
   createEmptyProject,
   describeCommands,
+  exportProjectToAss,
   exportProjectToSrt,
   getEditorContext,
   getProjectSummary,
@@ -234,4 +235,38 @@ test('extract_audio and replace_clip_asset preserve metadata, enforce track kind
   const badRep = s.dispatch([{ type: 'replace_clip_asset', clipId: vId, assetId: 'aud1' }]);
   assert.equal(badRep.ok, false);
   assert.equal(badRep.results[0].error.code, 'TRACK_KIND_MISMATCH');
+});
+
+test('exportProjectToAss preserves transform, shadow layer, box layer, rotation, and mid-fade phase', () => {
+  const s = new EditorSession(createEmptyProject('ASS 排版测试', { width: 1920, height: 1080 }));
+  const r = s.dispatch([
+    { type: 'add_clip', kind: 'text', start: 0, duration: 5, text: '左栏\n主标题' },
+  ]);
+  const id = r.results[0].createdIds[0];
+  s.dispatch([
+    { type: 'set_transform', clipId: id, transform: { x: -0.305, y: -0.125, rotation: 10, opacity: 0.8 } },
+    { type: 'set_text', clipId: id, text: { fontSize: 120, color: '#FFF1D6', align: 'left', shadowColor: '#000000', shadowBlur: 18, bgColor: 'rgba(12,20,32,0.5)', bgPadding: 14, animIn: 'fade', animOut: 'fade' } },
+  ]);
+
+  const fullAss = exportProjectToAss(s.project);
+  assert.match(fullAss, /\\an4\\pos\(374,405\)/);
+  assert.match(fullAss, /\\fs120/);
+  assert.match(fullAss, /\\frz-10\.0/);
+  assert.match(fullAss, /\\c&H00D6F1FF&/);
+  assert.match(fullAss, /\\fad\(350,300\)/);
+  assert.match(fullAss, /^Dialogue: 0,.*,Box,,/m);
+  assert.match(fullAss, /^Dialogue: 1,.*\\blur8\.1/m);
+  assert.match(fullAss, /^Dialogue: 2,.*\\blur0/m);
+  assert.ok(fullAss.includes('左栏\\N主标题'));
+
+  // Mid-fade slice at t=[0.175, 0.325] must start partially opaque (~40% = 0.8 * 0.5) instead of 0%
+  const midFadeAss = exportProjectToAss(s.project, undefined, 0.175, 0.325);
+  assert.doesNotMatch(midFadeAss, /\\fad\(/);
+  assert.match(midFadeAss, /Dialogue: 2,0:00:00\.00,0:00:00\.15,.*\\1a&H99&\\3a&H99&.*\\t\(0,150,/);
+
+  // Past fade-in slice at t=[1.0, 1.15] has no fade transition tags
+  const steadyAss = exportProjectToAss(s.project, undefined, 1.0, 1.15);
+  assert.doesNotMatch(steadyAss, /\\fad\(/);
+  assert.doesNotMatch(steadyAss, /\\t\(/);
+  assert.match(steadyAss, /\\1a&H33&/);
 });

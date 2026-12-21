@@ -675,19 +675,11 @@ export async function exportProject(project: CutroomProject, options: ExportOpti
   const hasText = project.clips.some((c) => c.kind === 'text' && c.text && !trackMap.get(c.trackId)?.hidden);
   if (!options.audioOnly && options.burnSubtitles !== false && hasText) {
     tempAssPath = `${outAbs}.tmp.ass`;
-    // Shift text clips when exporting a sub-range
-    const shifted = rangeStart > 0
-      ? {
-          ...project,
-          clips: project.clips
-            .filter((c) => c.kind === 'text' && rtToSeconds(clipEnd(c)) > rangeStart && rtToSeconds(c.start) < rangeEnd)
-            .map((c) => ({
-              ...c,
-              start: { value: Math.max(0, c.start.value - Math.round(rangeStart * project.settings.timebase)), rate: project.settings.timebase },
-            })),
-        }
-      : project;
-    fs.writeFileSync(tempAssPath, exportProjectToAss(shifted), 'utf8');
+    // Pass rangeStart/rangeEnd so clip transforms, animations, and fades keep exact phase during sub-range/inspect exports
+    const assProject = width === project.settings.width && height === project.settings.height
+      ? project
+      : { ...project, settings: { ...project.settings, width, height } };
+    fs.writeFileSync(tempAssPath, exportProjectToAss(assProject, undefined, rangeStart, rangeEnd), 'utf8');
     fc.push(`[${lastVideoLabel}]ass='${escapeFfmpegFilterPath(tempAssPath)}'[vsub]`);
     lastVideoLabel = 'vsub';
   }

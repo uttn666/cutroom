@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -188,6 +189,45 @@ test('MCP stdio server exposes 24 high-cohesion tools and edits project in headl
     assert.equal(parsedAdd.ok, true);
     assert.equal(parsedAdd.revision, 1);
     assert.ok(fs.existsSync(mcpProj));
+
+    // Staged inspect_frames({ editSessionId }) renders uncommitted draft and rejects invalid session IDs
+    const beg = JSON.parse((await client.callTool({ name: 'begin_edit_session', arguments: { label: '暂存检查' } })).content[0].text);
+    assert.ok(beg.id);
+    const stageAdd = JSON.parse((await client.callTool({
+      name: 'dispatch_commands',
+      arguments: {
+        editSessionId: beg.id,
+        commands: [{ type: 'add_clip', kind: 'text', start: 2, duration: 2, text: 'STAGED ONLY' }],
+      },
+    })).content[0].text);
+    assert.equal(stageAdd.ok, true);
+    const stagedInspect = await client.callTool({
+      name: 'inspect_frames',
+      arguments: { editSessionId: beg.id, timestamps: [2.5], mode: 'single', composite: true, maxWidth: 640, includeImage: false },
+    });
+    assert.equal(stagedInspect.isError ?? false, false);
+    const stagedMeta = JSON.parse(stagedInspect.content[0].text);
+    assert.ok(stagedMeta.imagePaths.length === 1 && fs.existsSync(stagedMeta.imagePaths[0]));
+    const countBright = (imgPath) => {
+      const rgb = execFileSync(getFfmpegPath(), ['-v', 'error', '-i', imgPath, '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'], { maxBuffer: 5 * 1024 * 1024 });
+      let n = 0;
+      for (let i = 0; i < rgb.length; i += 3) if (rgb[i] + rgb[i + 1] + rgb[i + 2] > 300) n++;
+      return n;
+    };
+    const stagedBright = countBright(stagedMeta.imagePaths[0]);
+    assert.ok(stagedBright > 100, `Staged inspect frame should render staged text pixels, got ${stagedBright}`);
+
+    const liveAfterStage = JSON.parse((await client.callTool({
+      name: 'inspect_frames',
+      arguments: { timestamps: [2.5], mode: 'single', composite: true, maxWidth: 640, includeImage: false },
+    })).content[0].text);
+    assert.equal(countBright(liveAfterStage.imagePaths[0]), 0, 'Live timeline must stay untouched before commit');
+
+    const badInspect = await client.callTool({
+      name: 'inspect_frames',
+      arguments: { editSessionId: 'es_missing_id', timestamps: [0.5], mode: 'single', includeImage: false },
+    });
+    assert.equal(badInspect.isError, true);
   } finally {
     await client.close();
   }

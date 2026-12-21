@@ -190,7 +190,13 @@ export class CutroomBackend {
 
       case 'inspect_frames': {
         const outDir = path.join(getCutroomDataDir(), 'inspect');
-        const res = await inspectFrames(session.project, outDir, {
+        let targetProject = session.project;
+        if (typeof params.editSessionId === 'string' && params.editSessionId) {
+          const es = session.getEditSession(params.editSessionId);
+          if (!es) throw new Error(`Edit session "${params.editSessionId}" not found or already closed.`);
+          targetProject = es.draft;
+        }
+        const res = await inspectFrames(targetProject, outDir, {
           assetId: typeof params.assetId === 'string' ? params.assetId : undefined,
           timestamps: Array.isArray(params.timestamps) ? params.timestamps.map(Number) : undefined,
           rangeStart: typeof params.rangeStart === 'number' ? params.rangeStart : undefined,

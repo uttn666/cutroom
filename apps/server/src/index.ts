@@ -311,7 +311,13 @@ async function handleAutomationMethod(method: string, params: Record<string, unk
     }
     case 'inspect_frames': {
       const outDir = path.join(getCutroomDataDir(), 'inspect');
-      return await inspectFrames(session.project, outDir, {
+      let targetProject = session.project;
+      if (typeof params.editSessionId === 'string' && params.editSessionId) {
+        const es = session.getEditSession(params.editSessionId);
+        if (!es) throw new Error(`Edit session "${params.editSessionId}" not found or already closed.`);
+        targetProject = es.draft;
+      }
+      return await inspectFrames(targetProject, outDir, {
         assetId: typeof params.assetId === 'string' ? params.assetId : undefined,
         timestamps: Array.isArray(params.timestamps) ? params.timestamps.map(Number) : undefined,
         rangeStart: typeof params.rangeStart === 'number' ? params.rangeStart : undefined,
