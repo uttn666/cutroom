@@ -12,6 +12,8 @@ import {
   type PresetKind,
   type SpeedCurvePreset,
   defaultAnimation,
+  getSubtitleClips,
+  isSubtitleClip,
   projectDuration,
   rtFormatTimecode,
   rtToSeconds,
@@ -39,6 +41,7 @@ interface InspectorProps {
   presetFolders: PresetFolder[];
   luts: LutItem[];
   onSeek: (t: number) => void;
+  onSelectClip: (id: string) => void;
   onUploadLut: (file: File) => void;
   onLiveChange: (next: Clip | null) => void;
   onDispatch: (cmds: CutroomCommand[], label?: string) => void;
@@ -117,6 +120,7 @@ export function Inspector({
   presetFolders,
   luts,
   onSeek,
+  onSelectClip,
   onUploadLut,
   onLiveChange,
   onDispatch,
@@ -130,6 +134,11 @@ export function Inspector({
   const [animSub, setAnimSub] = useState<AnimSub>('in');
   const [speedSub, setSpeedSub] = useState<SpeedSub>('normal');
   const [colorSub, setColorSub] = useState<ColorSub>('basic');
+  const [textSub, setTextSub] = useState<'list' | 'style'>('list');
+  const [subSyncAll, setSubSyncAll] = useState(true);
+  const [subSearch, setSubSearch] = useState('');
+  const [editingSubId, setEditingSubId] = useState<string | null>(null);
+  const [editingSubVal, setEditingSubVal] = useState('');
   const [activeHsl, setActiveHsl] = useState<HslColorKey>('red');
   const [activeCurveCh, setActiveCurveCh] = useState<'l' | 'r' | 'g' | 'b'>('l');
   const [activeMaskIdx, setActiveMaskIdx] = useState(0);
@@ -1141,36 +1150,194 @@ export function Inspector({
           </>
         )}
 
-        {/* ================= 文本 ================= */}
-        {mainTab === 'text' && clip.kind === 'text' && draft.text && (
-          <>
-            <div className="field"><div className="field-head"><span>字幕内容</span></div>
-              <textarea className="input" rows={3} value={draft.text.content} onChange={(e) => updateLocal({ ...draft, text: { ...draft.text!, content: e.target.value } })} onBlur={(e) => commitCmd({ type: 'set_text', clipId: clip.id, text: { content: e.target.value } }, '修改字幕')} />
-            </div>
-            {jySlider('字号', draft.text.fontSize, 20, 140, 1, `${draft.text.fontSize}`,
-              (fontSize) => updateLocal({ ...draft, text: { ...draft.text!, fontSize } }),
-              (fontSize) => commitCmd({ type: 'set_text', clipId: clip.id, text: { fontSize } }, '字号'),
-            )}
-            <div className="jy-row between">
-              <span className="jy-label">字 / 描边 / 背景</span>
-              <span className="row">
-                <input type="color" value={draft.text.color} onChange={(e) => commitCmd({ type: 'set_text', clipId: clip.id, text: { color: e.target.value } })} />
-                <input type="color" value={draft.text.strokeColor} onChange={(e) => commitCmd({ type: 'set_text', clipId: clip.id, text: { strokeColor: e.target.value } })} />
-                <input type="color" value={draft.text.bgColor || '#000000'} onChange={(e) => commitCmd({ type: 'set_text', clipId: clip.id, text: { bgColor: e.target.value } })} />
-              </span>
-            </div>
-            {jySlider('描边', draft.text.strokeWidth, 0, 12, 1, `${draft.text.strokeWidth}`,
-              (strokeWidth) => updateLocal({ ...draft, text: { ...draft.text!, strokeWidth } }),
-              (strokeWidth) => commitCmd({ type: 'set_text', clipId: clip.id, text: { strokeWidth } }),
-            )}
-            <div className="jy-row">
-              <span className="jy-label">入场动画</span>
-              <select className="input compact" style={{ flex: 1 }} value={draft.text.animIn} onChange={(e) => commitCmd({ type: 'set_text', clipId: clip.id, text: { animIn: e.target.value } })}>
-                <option value="none">无</option><option value="fade">渐显</option><option value="pop">弹入</option><option value="slide-up">上滑</option><option value="typewriter">打字机</option>
-              </select>
-            </div>
-          </>
-        )}
+        {/* ================= 文本 / 字幕 ================= */}
+        {mainTab === 'text' && clip.kind === 'text' && draft.text && (() => {
+          const isSub = isSubtitleClip(clip, project);
+          const allSubs = getSubtitleClips(project, true);
+          const q = subSearch.trim().toLowerCase();
+          const filteredSubs = q ? allSubs.filter((s) => (s.text?.content ?? '').toLowerCase().includes(q)) : allSubs;
+          const activeTextSub: 'list' | 'style' = isSub ? textSub : 'style';
+          const syncStyle = isSub && subSyncAll;
+          const commitTextStyle = (patch: Partial<NonNullable<Clip['text']>>, label?: string) => {
+            if (syncStyle) {
+              commitCmd({ type: 'apply_subtitle_style_all', sourceClipId: clip.id, text: patch }, label ?? '统一修改字幕样式');
+            } else {
+              commitCmd({ type: 'set_text', clipId: clip.id, text: patch }, label);
+            }
+          };
+          const commitTextY = (y: number) => {
+            if (syncStyle) {
+              commitCmd({ type: 'apply_subtitle_style_all', y }, '统一调整字幕高度');
+            } else {
+              commitCmd({ type: 'set_transform', clipId: clip.id, transform: { y } }, '字幕位置 Y');
+            }
+          };
+          const commitSubContent = (targetId: string, nextVal: string) => {
+            setEditingSubId(null);
+            const target = allSubs.find((s) => s.id === targetId);
+            if (!target || (target.text?.content ?? '') === nextVal) return;
+            commitCmd({ type: 'set_text', clipId: targetId, text: { content: nextVal } }, '编辑字幕文案');
+          };
+          return (
+            <>
+              <div className="row between" style={{ gap: 6 }}>
+                <span className="pill" style={isSub ? { borderColor: 'var(--accent)', color: 'var(--accent)' } : undefined}>
+                  {isSub ? '字幕类型' : '普通文本'}
+                </span>
+                <button
+                  className="btn sm"
+                  style={{ fontSize: 10.5, padding: '2px 7px' }}
+                  onClick={() => commitCmd({ type: 'set_clip_flags', clipId: clip.id, textRole: isSub ? 'title' : 'subtitle' }, isSub ? '转为普通文本' : '转为字幕')}
+                >{isSub ? '转为普通文本' : '设为字幕'}</button>
+              </div>
+
+              {isSub && (
+                <div className="sub-seg">
+                  <button className={`sub-seg-btn ${activeTextSub === 'list' ? 'active' : ''}`} onClick={() => setTextSub('list')}>字幕列表 ({allSubs.length})</button>
+                  <button className={`sub-seg-btn ${activeTextSub === 'style' ? 'active' : ''}`} onClick={() => setTextSub('style')}>样式</button>
+                </div>
+              )}
+
+              {activeTextSub === 'list' && isSub ? (
+                <>
+                  <div className="row" style={{ gap: 5 }}>
+                    <input className="input compact" style={{ flex: 1 }} placeholder="搜索字幕文案…" value={subSearch} onChange={(e) => setSubSearch(e.target.value)} />
+                    <button
+                      className="btn sm"
+                      title="在播放头新增字幕"
+                      onClick={() => commitCmd({ type: 'add_clip', trackId: clip.trackId, kind: 'text', textRole: 'subtitle', start: playhead, duration: 2.5, text: '输入新字幕' }, '新增字幕')}
+                    >+ 新增</button>
+                  </div>
+                  <div className="sub-list">
+                    {filteredSubs.map((sc, idx) => {
+                      const sSec = rtToSeconds(sc.start);
+                      const isSel = sc.id === clip.id;
+                      const isEd = editingSubId === sc.id;
+                      return (
+                        <div
+                          key={sc.id}
+                          className={`sub-item ${isSel ? 'active' : ''} ${sc.disabled ? 'is-disabled' : ''}`}
+                          onClick={() => {
+                            onSeek(sSec);
+                            onSelectClip(sc.id);
+                          }}
+                        >
+                          <div className="sub-item-head">
+                            <span className="sub-item-idx">#{idx + 1}</span>
+                            <span className="sub-item-tc">{rtFormatTimecode(sc.start, project.settings.fps)}</span>
+                            {sc.disabled && <span className="tl-clip-flag">停用</span>}
+                          </div>
+                          {isEd ? (
+                            <textarea
+                              className="input sub-item-edit"
+                              rows={2}
+                              autoFocus
+                              value={editingSubVal}
+                              onClick={(e) => e.stopPropagation()}
+                              onChange={(e) => setEditingSubVal(e.target.value)}
+                              onBlur={() => commitSubContent(sc.id, editingSubVal)}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Escape') { e.stopPropagation(); setEditingSubId(null); }
+                                if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); commitSubContent(sc.id, editingSubVal); }
+                              }}
+                            />
+                          ) : (
+                            <div
+                              className="sub-item-text"
+                              title="点击直接修改字幕内容"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onSeek(sSec);
+                                onSelectClip(sc.id);
+                                setEditingSubId(sc.id);
+                                setEditingSubVal(sc.text?.content ?? '');
+                              }}
+                            >{sc.text?.content}</div>
+                          )}
+                        </div>
+                      );
+                    })}
+                    {filteredSubs.length === 0 && <div className="empty-hint" style={{ padding: 14 }}>无匹配字幕</div>}
+                  </div>
+                </>
+              ) : (
+                <>
+                  {isSub && (
+                    <div className="sub-sync-bar">
+                      <label className="row" style={{ gap: 6, cursor: 'pointer', fontSize: 11.5 }}>
+                        <input type="checkbox" checked={subSyncAll} onChange={(e) => setSubSyncAll(e.target.checked)} />
+                        <span>样式应用到全部字幕 ({allSubs.length})</span>
+                      </label>
+                      <button
+                        className="btn sm"
+                        style={{ fontSize: 10.5, padding: '1px 7px' }}
+                        title="立即把当前字幕样式同步给全部字幕（不改文案）"
+                        onClick={() => commitCmd({ type: 'apply_subtitle_style_all', sourceClipId: clip.id, y: draft.transform.y }, '样式同步全部字幕')}
+                      >套用全部</button>
+                    </div>
+                  )}
+                  <div className="field"><div className="field-head"><span>{isSub ? '当前句文案' : '文本内容'}</span></div>
+                    <textarea className="input" rows={2} value={draft.text.content} onChange={(e) => updateLocal({ ...draft, text: { ...draft.text!, content: e.target.value } })} onBlur={(e) => commitCmd({ type: 'set_text', clipId: clip.id, text: { content: e.target.value } }, '修改字幕')} />
+                  </div>
+                  <div className="jy-row">
+                    <span className="jy-label">字体</span>
+                    <select className="input compact" style={{ flex: 1 }} value={draft.text.fontFamily} onChange={(e) => commitTextStyle({ fontFamily: e.target.value }, '字体')}>
+                      <option value="Microsoft YaHei, PingFang SC, sans-serif">微软雅黑</option>
+                      <option value="PingFang SC, Microsoft YaHei, sans-serif">苹方</option>
+                      <option value="Source Han Sans SC, Microsoft YaHei, sans-serif">思源黑体</option>
+                      <option value="Noto Sans SC, Microsoft YaHei, sans-serif">Noto Sans SC</option>
+                      <option value="SimHei, Microsoft YaHei, sans-serif">黑体</option>
+                    </select>
+                  </div>
+                  {jySlider('字号', draft.text.fontSize, 18, 220, 1, `${draft.text.fontSize}`,
+                    (fontSize) => updateLocal({ ...draft, text: { ...draft.text!, fontSize } }),
+                    (fontSize) => commitTextStyle({ fontSize }, '字号'),
+                  )}
+                  {jySlider('垂直位置', draft.transform.y, -0.48, 0.48, 0.01, `${Math.round(draft.transform.y * 100)}%`,
+                    (y) => updateLocal({ ...draft, transform: { ...draft.transform, y } }),
+                    (y) => commitTextY(y),
+                  )}
+                  <div className="jy-row between">
+                    <span className="jy-label">样式 / 对齐</span>
+                    <span className="row" style={{ gap: 4 }}>
+                      <button className={`btn sm ${draft.text.bold ? 'active' : ''}`} style={{ padding: '2px 7px', fontWeight: 700 }} onClick={() => commitTextStyle({ bold: !draft.text!.bold }, '加粗')}>B</button>
+                      {(['left', 'center', 'right'] as const).map((al) => (
+                        <button key={al} className={`btn sm ${draft.text!.align === al ? 'active' : ''}`} style={{ padding: '2px 6px', fontSize: 10.5 }} onClick={() => commitTextStyle({ align: al }, '对齐')}>
+                          {al === 'left' ? '左' : al === 'center' ? '中' : '右'}
+                        </button>
+                      ))}
+                    </span>
+                  </div>
+                  <div className="jy-row between">
+                    <span className="jy-label">字 / 描边 / 背景</span>
+                    <span className="row" style={{ gap: 4 }}>
+                      <input type="color" title="文字颜色" value={draft.text.color} onChange={(e) => commitTextStyle({ color: e.target.value }, '文字颜色')} />
+                      <input type="color" title="描边颜色" value={draft.text.strokeColor} onChange={(e) => commitTextStyle({ strokeColor: e.target.value }, '描边颜色')} />
+                      <input type="color" title="背景色" value={draft.text.bgColor || '#000000'} onChange={(e) => commitTextStyle({ bgColor: e.target.value }, '背景色')} />
+                      {draft.text.bgColor && (
+                        <button className="btn sm" style={{ padding: '1px 5px', fontSize: 10 }} title="清除背景框" onClick={() => commitTextStyle({ bgColor: '' }, '清除背景')}>无底</button>
+                      )}
+                    </span>
+                  </div>
+                  {jySlider('描边', draft.text.strokeWidth, 0, 12, 1, `${draft.text.strokeWidth}`,
+                    (strokeWidth) => updateLocal({ ...draft, text: { ...draft.text!, strokeWidth } }),
+                    (strokeWidth) => commitTextStyle({ strokeWidth }, '描边'),
+                  )}
+                  {jySlider('阴影模糊', draft.text.shadowBlur, 0, 32, 1, `${draft.text.shadowBlur}`,
+                    (shadowBlur) => updateLocal({ ...draft, text: { ...draft.text!, shadowBlur } }),
+                    (shadowBlur) => commitTextStyle({ shadowBlur }, '阴影'),
+                  )}
+                  <div className="jy-row">
+                    <span className="jy-label">入场动画</span>
+                    <select className="input compact" style={{ flex: 1 }} value={draft.text.animIn} onChange={(e) => commitTextStyle({ animIn: e.target.value as NonNullable<Clip['text']>['animIn'] }, '入场动画')}>
+                      <option value="none">无</option><option value="fade">渐显</option><option value="pop">弹入</option><option value="slide-up">上滑</option><option value="typewriter">打字机</option>
+                    </select>
+                  </div>
+                </>
+              )}
+            </>
+          );
+        })()}
 
         <div style={{ marginTop: 'auto', paddingTop: 10 }}>
           <div className="divider" style={{ marginBottom: 8 }} />

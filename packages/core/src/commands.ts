@@ -31,7 +31,7 @@ import {
 } from './schema.js';
 import { type TimeAnchor, resolveAnchor } from './anchors.js';
 import { parseTimeInput, rt, rtAdd, rtClampZero, rtFromSeconds, rtSub, rtToSeconds } from './time.js';
-import { importSrtToProject } from './srt.js';
+import { SUBTITLE_TRACK_RE, getSubtitleClips, importSrtToProject } from './srt.js';
 
 export interface CommandError {
   code: string;
@@ -331,9 +331,23 @@ export const COMMAND_SCHEMAS: CommandDescriptor[] = [
   {
     type: 'set_clip_flags',
     category: 'clip',
-    summary: 'Enable/disable a clip (skips preview/export) or assign/clear its timeline colorLabel tag.',
-    params: { clipId: 'string', disabled: 'boolean?', colorLabel: 'string|null?' },
-    example: { type: 'set_clip_flags', clipId: 'clip_abc', disabled: true, colorLabel: '#ef4444' },
+    summary: 'Enable/disable a clip (skips preview/export), assign/clear colorLabel, or set textRole (subtitle|title).',
+    params: { clipId: 'string', disabled: 'boolean?', colorLabel: 'string|null?', textRole: 'subtitle|title|null?' },
+    example: { type: 'set_clip_flags', clipId: 'clip_abc', disabled: true, colorLabel: '#ef4444', textRole: 'subtitle' },
+  },
+  {
+    type: 'apply_subtitle_style_all',
+    category: 'text',
+    summary: 'Sync text style (excluding content) and optional Y/X/scale transform across all subtitle clips in 1 Undo node.',
+    params: { sourceClipId: 'string?', text: 'Partial<TextStyle>?', x: 'number?', y: 'number?', scaleX: 'number?', scaleY: 'number?' },
+    example: { type: 'apply_subtitle_style_all', sourceClipId: 'clip_sub1', text: { fontSize: 52, color: '#FFE066' } },
+  },
+  {
+    type: 'resolve_overlaps',
+    category: 'clip',
+    summary: 'Move overlapping clips on the same track onto empty/new compatible tracks so no two clips collide.',
+    params: { trackId: 'string?' },
+    example: { type: 'resolve_overlaps' },
   },
   {
     type: 'relink_asset',
@@ -667,6 +681,14 @@ export function executeCommand(project: CutroomProject, cmd: CutroomCommand): Co
         if (kind === 'text' || kind === 'image') audio.muted = true;
         if (typeof cmd.voiceRole === 'string') audio.voiceRole = cmd.voiceRole as AudioConfig['voiceRole'];
 
+        const inferredTextRole: Clip['textRole'] = kind === 'text'
+          ? (cmd.textRole === 'subtitle' || cmd.textRole === 'title'
+            ? cmd.textRole
+            : (track.id === 'trk_t1' || SUBTITLE_TRACK_RE.test(track.name) ? 'subtitle' : 'title'))
+          : undefined;
+        const baseTags = Array.isArray(cmd.tags) ? cmd.tags.map(String) : [];
+        if (inferredTextRole === 'subtitle' && !baseTags.includes('subtitle')) baseTags.push('subtitle');
+
         const clip: Clip = {
           id: makeId('clip'),
           trackId: track.id,
@@ -687,6 +709,7 @@ export function executeCommand(project: CutroomProject, cmd: CutroomCommand): Co
           color: defaultColor(),
           audio,
           text: textStyle,
+          textRole: inferredTextRole,
           keyframes: {},
           tags: Array.isArray(cmd.tags) ? cmd.tags.filter((x): x is string => typeof x === 'string') : [],
         };
@@ -1484,6 +1507,7 @@ export function executeCommand(project: CutroomProject, cmd: CutroomCommand): Co
             color: defaultColor(),
             audio: { ...defaultAudio(rate), muted: true },
             text: { ...defaultTextStyle(cleanText), ...styleOverride, content: cleanText },
+            textRole: 'subtitle',
             keyframes: {},
             tags: ['subtitle', 'asr'],
           };
@@ -1584,12 +1608,116 @@ export function executeCommand(project: CutroomProject, cmd: CutroomCommand): Co
         if (typeof cmd.disabled === 'boolean') clip.disabled = cmd.disabled;
         if (cmd.colorLabel === null || cmd.colorLabel === '') clip.colorLabel = undefined;
         else if (typeof cmd.colorLabel === 'string') clip.colorLabel = cmd.colorLabel.trim();
+        if (cmd.textRole === 'subtitle' || cmd.textRole === 'title') {
+          clip.textRole = cmd.textRole;
+          clip.tags = clip.tags.filter((t) => t !== 'subtitle' && t !== 'title');
+          clip.tags.push(cmd.textRole);
+        } else if (cmd.textRole === null) {
+          clip.textRole = undefined;
+        }
         return {
           type: cmd.type,
           ok: true,
           message: `Updated flags on clip "${clip.name}".`,
           affectedIds: [clip.id],
-          data: { disabled: Boolean(clip.disabled), colorLabel: clip.colorLabel ?? null },
+          data: { disabled: Boolean(clip.disabled), colorLabel: clip.colorLabel ?? null, textRole: clip.textRole ?? null },
+        };
+      }
+
+      case 'apply_subtitle_style_all': {
+        const src = typeof cmd.sourceClipId === 'string' && cmd.sourceClipId ? findClip(project, cmd.sourceClipId) : undefined;
+        const stylePatch: Partial<TextStyle> = {};
+        if (src?.text) {
+          const { content: _keep, ...rest } = src.text;
+          Object.assign(stylePatch, rest);
+        }
+        if (cmd.text && typeof cmd.text === 'object') {
+          const { content: _keep2, ...rest2 } = cmd.text as Partial<TextStyle>;
+          Object.assign(stylePatch, rest2);
+        }
+        const targets = getSubtitleClips(project, true);
+        for (const c of targets) {
+          if (!c.text) continue;
+          c.text = { ...c.text, ...stylePatch, content: c.text.content };
+          if (typeof cmd.y === 'number') c.transform.y = cmd.y;
+          if (typeof cmd.x === 'number') c.transform.x = cmd.x;
+          if (typeof cmd.scaleX === 'number') c.transform.scaleX = cmd.scaleX;
+          if (typeof cmd.scaleY === 'number') c.transform.scaleY = cmd.scaleY;
+        }
+        return {
+          type: cmd.type,
+          ok: true,
+          message: `Applied subtitle style to ${targets.length} subtitle clip(s).`,
+          affectedIds: targets.map((c) => c.id),
+          data: { count: targets.length },
+        };
+      }
+
+      case 'resolve_overlaps': {
+        const targetTrackIds = typeof cmd.trackId === 'string' && cmd.trackId
+          ? [cmd.trackId]
+          : project.tracks.map((t) => t.id);
+        let movedCount = 0;
+        const movedIds: string[] = [];
+        for (const tid of targetTrackIds) {
+          const tr = project.tracks.find((t) => t.id === tid);
+          if (!tr) continue;
+          const isSubTr = tr.id === 'trk_t1' || SUBTITLE_TRACK_RE.test(tr.name);
+          const onTrack = project.clips
+            .filter((c) => c.trackId === tid)
+            .sort((a, b) => {
+              if (isSubTr) {
+                // Keep shorter / explicit subtitle clips on the subtitle track; eject long banners
+                const aScore = (a.textRole === 'subtitle' || a.tags.includes('subtitle')) ? 0 : rtToSeconds(a.duration) > 12 ? 2 : 1;
+                const bScore = (b.textRole === 'subtitle' || b.tags.includes('subtitle')) ? 0 : rtToSeconds(b.duration) > 12 ? 2 : 1;
+                if (aScore !== bScore) return aScore - bScore;
+              }
+              if (a.start.value !== b.start.value) return a.start.value - b.start.value;
+              return a.duration.value - b.duration.value;
+            });
+          const kept: Array<{ s: number; e: number }> = [];
+          for (const clip of onTrack) {
+            const s = rtToSeconds(clip.start);
+            const e = rtToSeconds(clipEnd(clip));
+            const collides = kept.some((k) => s < k.e - 0.005 && e > k.s + 0.005);
+            if (!collides) {
+              kept.push({ s, e });
+              continue;
+            }
+            // Prefer an existing empty compatible track (non-subtitle for banners), else add a new track
+            const candidates = project.tracks.filter(
+              (t) => t.id !== tid && isClipCompatibleWithTrack(clip.kind, t.kind)
+                && !(isSubTr && (t.id === 'trk_t1' || SUBTITLE_TRACK_RE.test(t.name))),
+            );
+            const fitTrack = candidates.find((t) =>
+              !project.clips.some((x) => x.trackId === t.id && s < rtToSeconds(clipEnd(x)) - 0.005 && e > rtToSeconds(x.start) + 0.005),
+            );
+            if (fitTrack) {
+              clip.trackId = fitTrack.id;
+            } else {
+              const kindTracks = project.tracks.filter((t) => t.kind === tr.kind).length;
+              const newTr = {
+                id: makeId('trk'),
+                kind: tr.kind,
+                name: `${tr.kind === 'text' ? '文本' : tr.kind === 'audio' ? '音频' : tr.kind === 'effect' ? '特效' : '画面'} ${kindTracks + 1}`,
+                order: Math.max(0, ...project.tracks.filter((t) => t.kind === tr.kind).map((t) => t.order)) + 1,
+                muted: false,
+                locked: false,
+                hidden: false,
+              };
+              project.tracks.push(newTr);
+              clip.trackId = newTr.id;
+            }
+            movedCount++;
+            movedIds.push(clip.id);
+          }
+        }
+        return {
+          type: cmd.type,
+          ok: true,
+          message: movedCount > 0 ? `Separated ${movedCount} overlapping clip(s) onto clean tracks.` : 'No overlapping clips found.',
+          affectedIds: movedIds,
+          data: { movedCount },
         };
       }
 

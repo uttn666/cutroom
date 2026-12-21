@@ -172,6 +172,7 @@ export interface Clip {
   compoundTimelineId?: string; // points into project.compoundTimelines
   disabled?: boolean;          // Jianying-style clip disable (skip in preview/export, keep on timeline)
   colorLabel?: string;         // optional timeline clip color tag hex (for select-same-color)
+  textRole?: 'subtitle' | 'title'; // distinguishes spoken subtitles (bulk style/SRT/list) from free text/titles
   tags: string[];
 }
 

@@ -1186,6 +1186,7 @@ export function App() {
           presetFolders={presetFolders}
           luts={luts}
           onSeek={seek}
+          onSelectClip={(id) => selectClip(id, false)}
           onUploadLut={handleUploadLut}
           onLiveChange={setLiveClipOverride}
           onDispatch={runDispatch}

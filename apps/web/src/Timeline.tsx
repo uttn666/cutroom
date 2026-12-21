@@ -5,6 +5,7 @@ import {
   type CutroomProject,
   clipEnd,
   isClipCompatibleWithTrack,
+  isSubtitleClip,
   projectDuration,
   rtFormatTimecode,
   rtFromSeconds,
@@ -186,21 +187,39 @@ export function Timeline({
           ? candidateTrack
           : prevTrack;
 
-        // Avoid overlapping sibling clips on the same track
-        let startSec = snap.time;
-        const siblings = project.clips
-          .filter((c) => c.id !== d.clip!.id && c.trackId === nextTrack.id)
-          .map((c) => ({ s: rtToSeconds(c.start), e: rtToSeconds(clipEnd(c)) }));
-        for (const sib of siblings) {
-          if (startSec < sib.e && startSec + d.origDur > sib.s) {
-            const leftPos = Math.max(0, sib.s - d.origDur);
-            const rightPos = sib.e;
-            startSec = Math.abs(rawStart - leftPos) <= Math.abs(rawStart - rightPos) ? leftPos : rightPos;
+        // Strict non-overlap placement: never silently stack a clip over siblings when dragging
+        const collides = (st: number, dur: number, sibs: Array<{ s: number; e: number }>) =>
+          sibs.some((sib) => st < sib.e - 0.005 && st + dur > sib.s + 0.005);
+        const pickFreeStart = (targetTrackId: string, desired: number): number | null => {
+          const sibs = project.clips
+            .filter((c) => c.id !== d.clip!.id && c.trackId === targetTrackId)
+            .map((c) => ({ s: rtToSeconds(c.start), e: rtToSeconds(clipEnd(c)) }));
+          if (desired >= 0 && !collides(desired, d.origDur, sibs)) return desired;
+          const candidates: number[] = [];
+          for (const sib of sibs) {
+            if (sib.s - d.origDur >= 0) candidates.push(sib.s - d.origDur);
+            candidates.push(sib.e);
           }
+          const valid = candidates
+            .filter((x) => x >= 0 && !collides(x, d.origDur, sibs))
+            .sort((a, b) => Math.abs(a - desired) - Math.abs(b - desired));
+          return valid.length > 0 && Math.abs(valid[0]! - desired) <= Math.max(2.5, d.origDur * 0.5)
+            ? valid[0]!
+            : null;
+        };
+        let resolvedTrack = nextTrack;
+        let startSec = pickFreeStart(nextTrack.id, snap.time);
+        if (startSec === null && nextTrack.id !== prevTrack.id) {
+          resolvedTrack = prevTrack;
+          startSec = pickFreeStart(prevTrack.id, snap.time);
+        }
+        if (startSec === null) {
+          resolvedTrack = visibleTracks.find((t) => t.id === d.clip!.trackId) ?? prevTrack;
+          startSec = d.latest?.trackId === resolvedTrack.id ? d.latest.start : d.origStart;
         }
         setSnapLineSec(snap.snappedTo);
         const latest = {
-          trackId: nextTrack.id,
+          trackId: resolvedTrack.id,
           start: Number(Math.max(0, startSec).toFixed(3)),
           duration: d.origDur,
           sourceIn: d.origSourceIn,
@@ -208,18 +227,27 @@ export function Timeline({
         d.latest = latest;
         setDragPreview({ clipId: d.clip.id, ...latest });
       } else if (d.mode === 'trim-right') {
+        const nextSibStart = project.clips
+          .filter((c) => c.id !== d.clip!.id && c.trackId === d.clip!.trackId && rtToSeconds(c.start) >= d.origStart + d.origDur - 0.01)
+          .map((c) => rtToSeconds(c.start))
+          .sort((a, b) => a - b)[0];
         const rawEnd = Math.max(d.origStart + 0.1, d.origStart + d.origDur + dxSec);
         const snap = computeSnap(rawEnd, d.clip.id);
         setSnapLineSec(snap.snappedTo);
-        const nextDur = Math.max(0.1, Number((snap.time - d.origStart).toFixed(3)));
+        const clampedEnd = nextSibStart !== undefined ? Math.min(snap.time, nextSibStart) : snap.time;
+        const nextDur = Math.max(0.1, Number((clampedEnd - d.origStart).toFixed(3)));
         const latest = { trackId: d.clip.trackId, start: d.origStart, duration: nextDur, sourceIn: d.origSourceIn };
         d.latest = latest;
         setDragPreview({ clipId: d.clip.id, ...latest });
       } else if (d.mode === 'trim-left') {
-        const clampedDx = Math.min(d.origDur - 0.1, Math.max(-d.origStart, dxSec));
+        const prevSibEnd = project.clips
+          .filter((c) => c.id !== d.clip!.id && c.trackId === d.clip!.trackId && rtToSeconds(clipEnd(c)) <= d.origStart + 0.01)
+          .map((c) => rtToSeconds(clipEnd(c)))
+          .sort((a, b) => b - a)[0] ?? 0;
+        const clampedDx = Math.min(d.origDur - 0.1, Math.max(prevSibEnd - d.origStart, dxSec));
         const snap = computeSnap(d.origStart + clampedDx, d.clip.id);
         setSnapLineSec(snap.snappedTo);
-        const nextStart = Math.min(d.origStart + d.origDur - 0.1, Math.max(0, Number(snap.time.toFixed(3))));
+        const nextStart = Math.min(d.origStart + d.origDur - 0.1, Math.max(prevSibEnd, Number(snap.time.toFixed(3))));
         const delta = nextStart - d.origStart;
         const latest = {
           trackId: d.clip.trackId,
@@ -313,6 +341,23 @@ export function Timeline({
 
   const selectedClip = project.clips.find((c) => c.id === selectedClipId) ?? null;
 
+  // Detect any pre-existing same-track clip overlaps so users can separate them in 1 click
+  const overlappingClipIds = new Set<string>();
+  for (const tr of project.tracks) {
+    const onTr = project.clips.filter((c) => c.trackId === tr.id).sort((a, b) => a.start.value - b.start.value);
+    for (let i = 0; i < onTr.length; i++) {
+      const a = onTr[i]!;
+      const ae = rtToSeconds(clipEnd(a));
+      for (let j = i + 1; j < onTr.length; j++) {
+        const b = onTr[j]!;
+        if (rtToSeconds(b.start) < ae - 0.005) {
+          overlappingClipIds.add(a.id);
+          overlappingClipIds.add(b.id);
+        } else break;
+      }
+    }
+  }
+
   const trimSide = (side: 'left' | 'right') => {
     if (!selectedClip) return;
     const cs = rtToSeconds(selectedClip.start);
@@ -360,6 +405,14 @@ export function Timeline({
         </div>
 
         <div className="row" style={{ gap: 6 }}>
+          {overlappingClipIds.size > 0 && (
+            <button
+              className="btn sm"
+              style={{ borderColor: '#d97706', color: '#fde68a', fontSize: 11 }}
+              title="将同轨重叠的片段自动分离到独立轨道（可撤销）"
+              onClick={() => onDispatch([{ type: 'resolve_overlaps' }], '分离重叠片段')}
+            >分离重叠 ({overlappingClipIds.size})</button>
+          )}
           <button className="btn ghost sm" onClick={() => onDispatch([{ type: 'duck_bgm_under_voice', bgmVolume: 0.2, normalVolume: 0.7 }], 'BGM 智能闪避')}><IconSpark size={13} /> 闪避</button>
           <button className="btn ghost sm" onClick={() => onDispatch([{ type: 'apply_ken_burns_all', trackId: project.tracks[0]!.id, zoomDelta: 0.08 }], '静帧微推')}>微推</button>
           <button className={`btn ghost sm icon ${snapOn ? 'active' : ''}`} title="磁吸对齐" onClick={() => setSnapOn((v) => !v)}><IconMagnet size={13} /></button>
@@ -469,18 +522,37 @@ export function Timeline({
                     const kfTimes = Object.values(c.keyframes).flat().map((k) => rtToSeconds(k.time));
                     const isVisual = (c.kind === 'video' || c.kind === 'image') && c.assetId;
                     const isMissing = Boolean(c.assetId && missingAssetIds.includes(c.assetId));
+                    const isOverlap = !isDragging && overlappingClipIds.has(c.id);
+                    const isSub = isSubtitleClip(c, project);
                     const durTc = rtFormatTimecode(rtFromSeconds(effDur, project.settings.timebase), project.settings.fps);
+                    const assetDur = c.assetId ? Math.max(0.01, rtToSeconds(project.assets.find((a) => a.id === c.assetId)?.duration ?? { value: 0, rate: 90000 })) : 0;
+                    let slicedPeaks: number[] = [];
+                    if (peaks && peaks.length > 0 && (c.kind === 'audio' || c.kind === 'video')) {
+                      const srcInSec = isDragging ? dragPreview!.sourceIn : rtToSeconds(c.sourceIn);
+                      const srcEndSec = srcInSec + effDur * (c.speed || 1);
+                      const i0 = assetDur > 0 ? Math.max(0, Math.min(peaks.length - 1, Math.floor((srcInSec / assetDur) * peaks.length))) : 0;
+                      const i1 = assetDur > 0 ? Math.max(i0 + 1, Math.min(peaks.length, Math.ceil((srcEndSec / assetDur) * peaks.length))) : peaks.length;
+                      const barCount = Math.max(8, Math.min(240, Math.floor(width / 3)));
+                      const span = Math.max(1, i1 - i0);
+                      slicedPeaks = Array.from({ length: barCount }, (_, idx) => {
+                        const a = i0 + Math.floor((idx / barCount) * span);
+                        const b = Math.max(a + 1, i0 + Math.floor(((idx + 1) / barCount) * span));
+                        let maxP = 0;
+                        for (let k = a; k < Math.min(peaks.length, b); k++) maxP = Math.max(maxP, peaks[k] ?? 0);
+                        return maxP;
+                      });
+                    }
                     return (
                       <div
                         key={c.id}
-                        className={`tl-clip kind-${c.kind} ${selectedClipIds.includes(c.id) ? 'selected' : ''} ${isDragging ? 'dragging' : ''} ${c.disabled ? 'is-disabled' : ''} ${isMissing ? 'is-missing' : ''}`}
+                        className={`tl-clip kind-${c.kind} ${selectedClipIds.includes(c.id) ? 'selected' : ''} ${isDragging ? 'dragging' : ''} ${c.disabled ? 'is-disabled' : ''} ${isMissing ? 'is-missing' : ''} ${isOverlap ? 'is-overlapping' : ''}`}
                         style={{
                           left,
                           width,
                           backgroundImage: isVisual && !isMissing ? `url(/api/thumb?assetId=${encodeURIComponent(c.assetId!)})` : undefined,
                           borderLeft: c.colorLabel ? `4px solid ${c.colorLabel}` : undefined,
                         }}
-                        title={`${c.text?.content ?? c.name} · ${durTc}${c.disabled ? ' (已停用)' : ''}${isMissing ? ' (媒体丢失)' : ''}`}
+                        title={`${c.text?.content ?? c.name} · ${durTc}${c.disabled ? ' (已停用)' : ''}${isMissing ? ' (媒体丢失)' : ''}${isOverlap ? ' (同轨重叠，点击工具栏「分离重叠」)' : ''}`}
                         onClick={(e) => { e.stopPropagation(); onSelectClip(c.id, e.shiftKey || e.ctrlKey || e.metaKey); }}
                         onContextMenu={(e) => {
                           e.preventDefault();
@@ -492,17 +564,18 @@ export function Timeline({
                         onMouseDown={(e) => startClipDrag(e, c, 'move')}
                       >
                         <div className="tl-handle left" onMouseDown={(e) => startClipDrag(e, c, 'trim-left')} />
-                        {peaks && (c.kind === 'audio' || c.kind === 'video') && (
+                        {slicedPeaks.length > 0 && (
                           <div className="tl-wave">
-                            {peaks.slice(0, Math.max(6, Math.min(peaks.length, Math.floor(width / 3)))).map((p, i) => (
-                              <span key={i} style={{ height: `${Math.max(14, Math.round(p * 100))}%` }} />
+                            {slicedPeaks.map((p, i) => (
+                              <span key={i} style={{ height: `${Math.max(10, Math.round(p * 100))}%` }} />
                             ))}
                           </div>
                         )}
                         <span className="tl-clip-label">
-                          {c.kind === 'text' && <span className="tl-text-glyph">A|</span>}
+                          {c.kind === 'text' && <span className="tl-text-glyph">{isSub ? 'A|' : 'T'}</span>}
                           <span>{c.text?.content?.replace(/\n/g, ' ') ?? c.name}</span>
-                          {width >= 96 && <span className="tl-clip-dur">{durTc}</span>}
+                          {width >= 120 && <span className="tl-clip-dur">{durTc}</span>}
+                          {isOverlap && <span className="tl-clip-flag overlap">重叠</span>}
                           {c.disabled && <span className="tl-clip-flag">停用</span>}
                           {isMissing && <span className="tl-clip-flag missing">丢失</span>}
                         </span>

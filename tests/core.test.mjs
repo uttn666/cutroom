@@ -9,7 +9,9 @@ import {
   exportProjectToSrt,
   getEditorContext,
   getProjectSummary,
+  getSubtitleClips,
   getTimelineWindow,
+  isSubtitleClip,
   registerAsset,
   rtAdd,
   rtCmp,
@@ -346,4 +348,45 @@ test('set_clip_flags disables clips in SRT/ASS, stores colorLabel, and relink_as
   assert.equal(s.project.assets[0].name, '018.webp');
   s.undo();
   assert.equal(s.project.assets[0].path, 'E:\\old\\018.webp');
+});
+
+test('apply_subtitle_style_all syncs style without overwriting content, and resolve_overlaps separates colliding banners', () => {
+  const s = new EditorSession(createEmptyProject('字幕与重叠测试'));
+  s.dispatch([
+    { type: 'add_track', kind: 'text', name: '主标题' },
+    { type: 'add_track', kind: 'text', name: '副标' },
+    { type: 'add_track', kind: 'text', name: '字幕 T1' },
+  ]);
+  const titleTrk = s.project.tracks.find((t) => t.name === '主标题').id;
+  const subTrk = s.project.tracks.find((t) => t.name === '字幕 T1').id;
+  const added = s.dispatch([
+    { type: 'add_clip', trackId: titleTrk, kind: 'text', start: 0, duration: 40, text: '烂醉乒乓' },
+    { type: 'add_clip', trackId: subTrk, kind: 'text', start: 0.1, duration: 2, text: '第一句台词' },
+    { type: 'add_clip', trackId: subTrk, kind: 'text', start: 2.2, duration: 2, text: '第二句台词' },
+    // Simulate accidentally overlapping a long kicker banner onto the subtitle track
+    { type: 'add_clip', trackId: subTrk, kind: 'text', textRole: 'title', start: 0, duration: 40, text: '眉题横幅' },
+  ]);
+  const [titleId, sub1Id, sub2Id, bannerId] = added.results.flatMap((r) => r.createdIds ?? []);
+  assert.equal(isSubtitleClip(s.project.clips.find((c) => c.id === titleId), s.project), false);
+  assert.equal(isSubtitleClip(s.project.clips.find((c) => c.id === bannerId), s.project), false);
+  assert.equal(isSubtitleClip(s.project.clips.find((c) => c.id === sub1Id), s.project), true);
+  assert.equal(getSubtitleClips(s.project).length, 2);
+
+  // Sync subtitle style across all subtitles only (title & banner untouched)
+  s.dispatch([{ type: 'apply_subtitle_style_all', sourceClipId: sub1Id, text: { fontSize: 64, color: '#FFE066' }, y: 0.4 }]);
+  assert.equal(s.project.clips.find((c) => c.id === sub1Id).text.fontSize, 64);
+  assert.equal(s.project.clips.find((c) => c.id === sub2Id).text.fontSize, 64);
+  assert.equal(s.project.clips.find((c) => c.id === sub2Id).text.content, '第二句台词');
+  assert.equal(s.project.clips.find((c) => c.id === sub2Id).transform.y, 0.4);
+  assert.notEqual(s.project.clips.find((c) => c.id === titleId).text.fontSize, 64);
+  assert.notEqual(s.project.clips.find((c) => c.id === bannerId).text.fontSize, 64);
+
+  // Resolve overlaps keeps both spoken subtitles on subTrk and moves banner off onto 副标
+  const res = s.dispatch([{ type: 'resolve_overlaps' }]);
+  assert.equal(res.ok, true);
+  assert.equal(s.project.clips.find((c) => c.id === sub1Id).trackId, subTrk);
+  assert.equal(s.project.clips.find((c) => c.id === sub2Id).trackId, subTrk);
+  assert.notEqual(s.project.clips.find((c) => c.id === bannerId).trackId, subTrk);
+  s.undo();
+  assert.equal(s.project.clips.find((c) => c.id === bannerId).trackId, subTrk);
 });

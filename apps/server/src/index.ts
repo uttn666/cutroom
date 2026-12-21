@@ -1071,7 +1071,8 @@ const server = http.createServer(async (req, res) => {
       }
       const asset = session.project.assets.find((a) => a.id === assetId);
       if (!asset || !asset.hasAudio) { sendJson(res, 200, { ok: true, peaks: [] }); return; }
-      const peaks = await extractWaveform(asset.path, 120);
+      const bins = Math.min(2400, Math.max(160, Math.round((asset.duration.value / asset.duration.rate) * 8)));
+      const peaks = await extractWaveform(asset.path, bins);
       waveformCache.set(assetId, peaks);
       sendJson(res, 200, { ok: true, peaks });
       return;
