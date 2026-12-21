@@ -321,7 +321,7 @@ function buildAudioFxChain(fx?: Clip['audio']['audioFx']): string[] {
   }
 }
 
-function buildVideoFiltersForClip(clip: Clip, outW: number, outH: number, fps: number, isImage: boolean, skipSpeed: boolean = false, clipLocalOffset: number = 0): string[] {
+function buildVideoFiltersForClip(clip: Clip, outW: number, outH: number, fps: number, isImage: boolean, skipSpeed: boolean = false, clipLocalOffset: number = 0, srcHeight: number = 0): string[] {
   const f: string[] = [];
   const durSec = Math.max(0.05, rtToSeconds(clip.duration));
   const tExpr = clipLocalOffset > 0.001 ? `(t+${clipLocalOffset.toFixed(4)})` : 't';
@@ -343,7 +343,9 @@ function buildVideoFiltersForClip(clip: Clip, outW: number, outH: number, fps: n
 
   const targetW = Math.max(2, Math.round((outW * Math.abs(clip.transform.scaleX)) / 2) * 2);
   const targetH = Math.max(2, Math.round((outH * Math.abs(clip.transform.scaleY)) / 2) * 2);
-  f.push(`scale=${targetW}:${targetH}:force_original_aspect_ratio=decrease`);
+  // Match Chromium's Rec.709 HD decode heuristic for untagged HD sources before RGB grading/compositing
+  const inMatrix = !isImage && srcHeight >= 720 ? ':in_color_matrix=bt709:out_color_matrix=bt709' : '';
+  f.push(`scale=${targetW}:${targetH}:force_original_aspect_ratio=decrease${inMatrix},format=rgba`);
   if (clip.stabilize && !isImage && !clip.freezeFrame) {
     const r = clip.stabilizeLevel === 'low' ? 16 : clip.stabilizeLevel === 'high' ? 48 : 32;
     f.push(`deshake=rx=${r}:ry=${r}`);
@@ -567,10 +569,10 @@ export async function exportProject(project: CutroomProject, options: ExportOpti
         fc.push(`[vsp${i}_${k}]trim=start=${sg.srcStart.toFixed(3)}:end=${sg.srcEnd.toFixed(3)},setpts=${(1 / sg.speed).toFixed(6)}*(PTS-STARTPTS),fps=${fps}[${sl}]`);
         segLabels.push(`[${sl}]`);
       }
-      const postFilters = buildVideoFiltersForClip(clip, width, height, fps, false, true, clipLocalOffset);
+      const postFilters = buildVideoFiltersForClip(clip, width, height, fps, false, true, clipLocalOffset, asset.height);
       fc.push(`${segLabels.join('')}concat=n=${curveSegs.length}:v=1:a=0${postFilters.length ? `,${postFilters.join(',')}` : ''}[${curLabel}]`);
     } else {
-      const vFilters = buildVideoFiltersForClip(clip, width, height, fps, isImage, false, clipLocalOffset);
+      const vFilters = buildVideoFiltersForClip(clip, width, height, fps, isImage, false, clipLocalOffset, asset.height);
       if (clip.freezeFrame) {
         vFilters.push(`trim=end_frame=1`, `tpad=stop_mode=clone:stop_duration=${visDur.toFixed(3)}`);
       }
@@ -662,7 +664,7 @@ export async function exportProject(project: CutroomProject, options: ExportOpti
       fc.push(`[bsA${i}][bla${i}]overlay=format=rgb:enable='between(t,${enableStart.toFixed(3)},${enableEnd.toFixed(3)})'[${nextLabel}]`);
     } else {
       fc.push(
-        `[${lastVideoLabel}][${shiftedLabel}]overlay=x='${motion.ox}':y='${motion.oy}':shortest=0${motion.needsFrameEval ? ':eval=frame' : ''}:enable='between(t,${enableStart.toFixed(3)},${enableEnd.toFixed(3)})'[${nextLabel}]`,
+        `[${lastVideoLabel}][${shiftedLabel}]overlay=x='${motion.ox}':y='${motion.oy}':format=rgb:shortest=0${motion.needsFrameEval ? ':eval=frame' : ''}:enable='between(t,${enableStart.toFixed(3)},${enableEnd.toFixed(3)})'[${nextLabel}]`,
       );
     }
     lastVideoLabel = nextLabel;
@@ -691,7 +693,7 @@ export async function exportProject(project: CutroomProject, options: ExportOpti
   }
 
   if (!options.audioOnly) {
-    fc.push(`[${lastVideoLabel}]format=yuv420p[vout]`);
+    fc.push(`[${lastVideoLabel}]scale=out_color_matrix=bt709:out_range=tv,format=yuv420p[vout]`);
   }
 
   // Audio mix (normalize sample rate/layout and apply apad ONCE after amix to avoid FFmpeg 9.1 adelay+amix truncation)
@@ -781,6 +783,7 @@ export async function exportProject(project: CutroomProject, options: ExportOpti
     if (codec === 'hevc') args.push('-c:v', 'libx265', '-crf', String(crf), '-preset', options.preset ?? 'medium');
     else if (codec === 'av1') args.push('-c:v', 'libaom-av1', '-crf', String(crf), '-cpu-used', '6');
     else args.push('-c:v', 'libx264', '-crf', String(crf), '-preset', options.preset ?? 'medium', '-movflags', '+faststart');
+    args.push('-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709', '-color_range', 'tv');
   }
   if (hasAudioOut) {
     args.push('-map', '[aout]');
