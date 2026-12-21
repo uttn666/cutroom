@@ -473,7 +473,7 @@ export async function exportProject(project: CutroomProject, options: ExportOpti
     : project.clips
         .filter((c) => {
           const tr = trackMap.get(c.trackId);
-          if (tr?.hidden) return false;
+          if (tr?.hidden || c.disabled) return false;
           if (!(rtToSeconds(clipEnd(c)) > rangeStart && rtToSeconds(c.start) < rangeEnd)) return false;
           if (c.kind === 'effect') return true;
           return (c.kind === 'video' || c.kind === 'image') && Boolean(c.assetId && assetMap.has(c.assetId));
@@ -490,7 +490,7 @@ export async function exportProject(project: CutroomProject, options: ExportOpti
   const hasSoloTrack = project.tracks.some((t) => t.solo);
   const audioClips = project.clips.filter((c) => {
     const tr = trackMap.get(c.trackId);
-    if (tr?.muted || (hasSoloTrack && !tr?.solo) || c.audio.muted || !c.assetId) return false;
+    if (tr?.muted || (hasSoloTrack && !tr?.solo) || c.disabled || c.audio.muted || !c.assetId) return false;
     const asset = assetMap.get(c.assetId);
     return Boolean(asset?.hasAudio) && rtToSeconds(clipEnd(c)) > rangeStart && rtToSeconds(c.start) < rangeEnd;
   });
@@ -673,7 +673,7 @@ export async function exportProject(project: CutroomProject, options: ExportOpti
 
   // Burn in styled subtitles via temporary ASS file
   let tempAssPath: string | undefined;
-  const hasText = project.clips.some((c) => c.kind === 'text' && c.text && !trackMap.get(c.trackId)?.hidden);
+  const hasText = project.clips.some((c) => c.kind === 'text' && c.text && !c.disabled && !trackMap.get(c.trackId)?.hidden);
   if (!options.audioOnly && options.burnSubtitles !== false && hasText) {
     tempAssPath = `${outAbs}.tmp.ass`;
     // Pass rangeStart/rangeEnd so clip transforms, animations, and fades keep exact phase during sub-range/inspect exports

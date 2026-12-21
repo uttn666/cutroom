@@ -677,6 +677,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
   display: flex;
   flex-direction: column;
 }
+.media-tile.is-missing { border-color: #991b1b; }
 .media-thumb {
   position: relative;
   aspect-ratio: 16 / 10;
@@ -685,6 +686,31 @@ button, input, select, textarea { font: inherit; color: inherit; }
   place-items: center;
   color: var(--text-muted);
   overflow: hidden;
+}
+.media-thumb.missing {
+  background: linear-gradient(180deg, #5c1010, #3f0a0a);
+}
+.media-missing-label {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  text-align: center;
+  color: #fee2e2;
+  font-size: 11px;
+  line-height: 1.25;
+}
+.media-missing-label span { font-size: 9px; opacity: 0.85; }
+.media-used-badge {
+  position: absolute;
+  left: 5px;
+  top: 5px;
+  background: rgba(15, 23, 42, 0.82);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  color: #e2e8f0;
+  font-size: 9.5px;
+  padding: 1px 5px;
+  border-radius: 3px;
 }
 .media-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .media-add-fab {
@@ -951,25 +977,37 @@ input[type="color"] { width: 32px; height: 22px; border: 1px solid var(--border-
   background-position: left center;
 }
 .tl-clip.kind-audio {
-  background: linear-gradient(180deg, #1b6451, #134a3c);
+  background: linear-gradient(180deg, #163e66, #0f2c4a);
   align-items: center;
 }
 .tl-clip.kind-text {
-  background: linear-gradient(180deg, #8c5d1d, #6b4614);
+  background: linear-gradient(180deg, #9b4f36, #7a3b26);
   align-items: center;
 }
 .tl-clip.kind-compound {
   background: linear-gradient(180deg, #5d4587, #443166);
   align-items: center;
 }
+.tl-clip.is-disabled {
+  opacity: 0.38;
+  filter: grayscale(0.7);
+}
+.tl-clip.is-missing {
+  border-color: #ef4444;
+  background-color: #5c1010;
+}
 .tl-clip.selected {
-  outline: 2px solid var(--accent);
+  outline: 2px solid #f4f4f5;
   outline-offset: -1px;
   z-index: 3;
 }
 .tl-clip-label {
   position: relative;
   z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -978,22 +1016,46 @@ input[type="color"] { width: 32px; height: 22px; border: 1px solid var(--border-
   border-radius: 3px;
   pointer-events: none;
 }
+.tl-text-glyph {
+  font-size: 9.5px;
+  font-weight: 700;
+  opacity: 0.85;
+  flex-shrink: 0;
+}
+.tl-clip-dur {
+  font-size: 9.5px;
+  font-family: var(--font-mono);
+  opacity: 0.72;
+  flex-shrink: 0;
+}
+.tl-clip-flag {
+  font-size: 9px;
+  padding: 0 3px;
+  border-radius: 2px;
+  background: rgba(148, 163, 184, 0.35);
+  color: #f1f5f9;
+  flex-shrink: 0;
+}
+.tl-clip-flag.missing {
+  background: #dc2626;
+  color: #fff;
+}
 
 .tl-wave {
   position: absolute;
   left: 0;
   right: 0;
   bottom: 0;
-  height: 12px;
+  height: 15px;
   display: flex;
   align-items: flex-end;
   gap: 1px;
-  opacity: 0.65;
+  opacity: 0.78;
   pointer-events: none;
   padding: 0 2px;
-  background: rgba(0,0,0,0.35);
+  background: rgba(6, 18, 32, 0.35);
 }
-.tl-wave span { flex: 1; background: #5eead4; border-radius: 1px 1px 0 0; }
+.tl-wave span { flex: 1; background: #38bdf8; border-radius: 1px 1px 0 0; }
 
 .tl-handle { position: absolute; top: 0; bottom: 0; width: 6px; cursor: ew-resize; z-index: 4; }
 .tl-handle.left { left: 0; }
@@ -1664,6 +1726,8 @@ input[type="range"].hsl-slider-l::-webkit-slider-runnable-track {
   display: flex;
   flex-direction: column;
   gap: 1px;
+  max-height: calc(100vh - 24px);
+  overflow-y: auto;
 }
 .tl-ctx-item {
   display: flex;
@@ -1675,7 +1739,7 @@ input[type="range"].hsl-slider-l::-webkit-slider-runnable-track {
   border: none;
   color: var(--text);
   font-size: 12px;
-  padding: 6px 10px;
+  padding: 4px 10px;
   border-radius: 4px;
   cursor: pointer;
   text-align: left;
@@ -1690,4 +1754,34 @@ input[type="range"].hsl-slider-l::-webkit-slider-runnable-track {
   display: flex;
   flex-direction: column;
   gap: 3px;
+}
+.tl-ctx-colors {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 10px;
+}
+.tl-color-dot {
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  border: 1.5px solid transparent;
+  cursor: pointer;
+  padding: 0;
+}
+.tl-color-dot.active, .tl-color-dot:hover {
+  border-color: #fff;
+  transform: scale(1.12);
+}
+.tl-color-reset {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  border: 1px solid #52525b;
+  background: transparent;
+  color: #a1a1aa;
+  font-size: 10px;
+  line-height: 1;
+  padding: 0;
+  cursor: pointer;
 }

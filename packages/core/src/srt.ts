@@ -6,11 +6,11 @@ const SUBTITLE_TRACK_RE = /字幕|subtitle|caption|\bsrt\b/i;
 export function exportProjectToSrt(project: CutroomProject, trackId?: string): string {
   const trackMap = new Map(project.tracks.map((t) => [t.id, t]));
   const visibleText = project.clips.filter(
-    (c) => c.kind === 'text' && c.text && !trackMap.get(c.trackId)?.hidden,
+    (c) => c.kind === 'text' && c.text && !c.disabled && !trackMap.get(c.trackId)?.hidden,
   );
   let textClips = visibleText;
   if (trackId) {
-    textClips = project.clips.filter((c) => c.kind === 'text' && c.text && c.trackId === trackId);
+    textClips = project.clips.filter((c) => c.kind === 'text' && c.text && !c.disabled && c.trackId === trackId);
   } else {
     const namedSubTrackIds = new Set(
       project.tracks.filter((t) => t.kind === 'text' && !t.hidden && SUBTITLE_TRACK_RE.test(t.name)).map((t) => t.id),
@@ -145,7 +145,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 
   const textClips = project.clips
     .filter((c) => {
-      if (c.kind !== 'text' || !c.text) return false;
+      if (c.kind !== 'text' || !c.text || c.disabled) return false;
       if (trackId && c.trackId !== trackId) return false;
       if (trackMap.get(c.trackId)?.hidden) return false;
       const cs = rtToSeconds(c.start);

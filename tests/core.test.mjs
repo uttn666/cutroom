@@ -310,3 +310,40 @@ test('exportProjectToSrt excludes persistent title/kicker/footnote tracks and ho
   assert.ok(withTagged.includes('画外音'));
   assert.ok(!withTagged.includes('烂醉'));
 });
+
+test('set_clip_flags disables clips in SRT/ASS, stores colorLabel, and relink_asset updates path with undo', () => {
+  const s = new EditorSession(createEmptyProject('状态与重链测试'));
+  registerAsset(s.project, {
+    id: 'a_miss', name: '018.webp', path: 'E:\\old\\018.webp', kind: 'image',
+    duration: rtFromSeconds(5), width: 850, height: 1200, fps: 0, hasAudio: false,
+    tags: [], scenes: [], silences: [], beats: [], transcript: [],
+  });
+  const add = s.dispatch([
+    { type: 'add_clip', kind: 'image', assetId: 'a_miss', start: 0, duration: 3 },
+    { type: 'add_clip', kind: 'text', start: 0, duration: 2, text: '第一句' },
+    { type: 'add_clip', kind: 'text', start: 2, duration: 2, text: '第二句' },
+  ]);
+  const [, t1, t2] = add.results.flatMap((r) => r.createdIds ?? []);
+  assert.ok(t1 && t2);
+
+  s.dispatch([{ type: 'set_clip_flags', clipId: t1, disabled: true, colorLabel: '#ef4444' }]);
+  const clip1 = s.project.clips.find((c) => c.id === t1);
+  assert.equal(clip1.disabled, true);
+  assert.equal(clip1.colorLabel, '#ef4444');
+  assert.ok(!exportProjectToSrt(s.project).includes('第一句'));
+  assert.ok(exportProjectToSrt(s.project).includes('第二句'));
+  assert.ok(!exportProjectToAss(s.project).includes('第一句'));
+
+  s.dispatch([{ type: 'set_clip_flags', clipId: t1, disabled: false, colorLabel: null }]);
+  const clip1After = s.project.clips.find((c) => c.id === t1);
+  assert.equal(clip1After.disabled, false);
+  assert.equal(clip1After.colorLabel, undefined);
+  assert.ok(exportProjectToSrt(s.project).includes('第一句'));
+
+  const rl = s.dispatch([{ type: 'relink_asset', assetId: 'a_miss', path: 'E:\\new\\018.webp' }]);
+  assert.equal(rl.ok, true);
+  assert.equal(s.project.assets[0].path, 'E:\\new\\018.webp');
+  assert.equal(s.project.assets[0].name, '018.webp');
+  s.undo();
+  assert.equal(s.project.assets[0].path, 'E:\\old\\018.webp');
+});

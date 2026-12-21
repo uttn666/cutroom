@@ -38,6 +38,8 @@ import {
   openDraftApi,
   postViewState,
   redoAction,
+  relinkAssetApi,
+  revealAssetApi,
   reviewSession,
   saveClipAsPresetApi,
   undoAction,
@@ -124,6 +126,8 @@ export function App() {
   const [selectedClipIds, setSelectedClipIds] = useState<string[]>([]);
   const selectedClipId = selectedClipIds[selectedClipIds.length - 1] ?? null;
   const [clipboardClip, setClipboardClip] = useState<Clip | null>(null);
+  const [propsClipboard, setPropsClipboard] = useState<Clip | null>(null);
+  const [missingAssetIds, setMissingAssetIds] = useState<string[]>([]);
   const [luts, setLuts] = useState<LutItem[]>([]);
   const [playhead, setPlayhead] = useState(0);
   const [playing, setPlaying] = useState(false);
@@ -201,6 +205,7 @@ export function App() {
       setProjectPath(st.projectPath);
       setHistory(st.history);
       setAudit(st.audit);
+      setMissingAssetIds(st.missingAssetIds ?? []);
       setAutomation(st.automation);
       stampSaved();
       setExportOpts((prev) => ({
@@ -434,6 +439,72 @@ export function App() {
     }], `粘贴 ${clipboardClip.name}`);
     void trackId;
   }, [clipboardClip, runDispatch]);
+
+  const selectMultipleClips = useCallback((ids: string[]) => {
+    setLiveClipOverride(null);
+    setSelectedClipIds(ids);
+    postViewState({ selectedClipIds: ids });
+  }, []);
+
+  const handleCopyProps = useCallback((clip: Clip) => {
+    setPropsClipboard(structuredClone(clip));
+    showToast(`已复制属性：${clip.name}`);
+  }, [showToast]);
+
+  const handlePasteProps = useCallback((target: Clip) => {
+    if (!propsClipboard) return;
+    const cmds: CutroomCommand[] = [];
+    if (target.kind !== 'audio') {
+      const { x, y, scaleX, scaleY, rotation, opacity, mirrorX, mirrorY, blendMode, blendEnabled, cornerRadius, cornerRadii } = propsClipboard.transform;
+      cmds.push({
+        type: 'set_transform',
+        clipId: target.id,
+        transform: { x, y, scaleX, scaleY, rotation, opacity, mirrorX, mirrorY, blendMode, blendEnabled, cornerRadius, cornerRadii },
+      });
+      cmds.push({ type: 'set_color', clipId: target.id, color: structuredClone(propsClipboard.color) });
+      if (propsClipboard.animation) {
+        cmds.push({ type: 'set_animation', clipId: target.id, animation: structuredClone(propsClipboard.animation) });
+      }
+      if (target.kind === 'video' || target.kind === 'image') {
+        cmds.push({ type: 'set_mask', clipId: target.id, mask: structuredClone(propsClipboard.mask) });
+        cmds.push({ type: 'set_chroma_key', clipId: target.id, chromaKey: structuredClone(propsClipboard.chromaKey) });
+      }
+    }
+    if (target.kind === 'audio' || target.kind === 'video') {
+      cmds.push({
+        type: 'set_audio',
+        clipId: target.id,
+        audio: {
+          volume: propsClipboard.audio.volume,
+          pan: propsClipboard.audio.pan,
+          preservePitch: propsClipboard.audio.preservePitch,
+          audioFx: propsClipboard.audio.audioFx,
+        },
+      });
+    }
+    if (target.kind === 'text' && propsClipboard.text) {
+      const { content: _keep, ...styleOnly } = propsClipboard.text;
+      cmds.push({ type: 'set_text', clipId: target.id, text: structuredClone(styleOnly) });
+    }
+    if (cmds.length > 0) runDispatch(cmds, `粘贴属性 → ${target.name}`);
+  }, [propsClipboard, runDispatch]);
+
+  const handleRelinkAsset = useCallback(async (assetId: string) => {
+    const asset = project?.assets.find((a) => a.id === assetId);
+    if (!asset) return;
+    const next = window.prompt(`重链素材「${asset.name}」\n请输入新的本地文件绝对路径：`, asset.path);
+    if (!next?.trim()) return;
+    const res = await relinkAssetApi(asset.id, next.trim());
+    if (res.ok) {
+      await refresh();
+      showToast(`已重链：${asset.name}`);
+    } else showToast(`重链失败：${res.error}`);
+  }, [project, refresh, showToast]);
+
+  const handleRevealAsset = useCallback(async (assetId: string) => {
+    const res = await revealAssetApi(assetId);
+    if (!res.ok) showToast(`定位失败：${res.error}`);
+  }, [showToast]);
 
   useEffect(() => {
     if (screen !== 'editor') return;
@@ -740,43 +811,66 @@ export function App() {
                       <div className="empty-hint">暂无素材<br />上传或直接拖到下方时间线</div>
                     ) : (
                       <div className="media-grid">
-                        {visibleAssets.map((a) => (
+                        {visibleAssets.map((a) => {
+                          const isMissing = missingAssetIds.includes(a.id);
+                          const isUsed = project.clips.some((c) => c.assetId === a.id);
+                          return (
                           <div
                             key={a.id}
-                            className="media-tile"
-                            draggable
+                            className={`media-tile ${isMissing ? 'is-missing' : ''}`}
+                            draggable={!isMissing}
                             onDragStart={(e) => e.dataTransfer.setData('application/cutroom-asset', a.id)}
-                            title="可拖拽直接放到时间线任意位置"
+                            title={isMissing ? `文件丢失：${a.path}` : a.path}
                           >
-                            <div className="media-thumb">
-                              {a.kind !== 'audio' ? <img src={`/api/thumb?assetId=${encodeURIComponent(a.id)}`} alt={a.name} loading="lazy" /> : <IconMusic size={22} />}
+                            <div className={`media-thumb ${isMissing ? 'missing' : ''}`}>
+                              {isMissing ? (
+                                <div className="media-missing-label">
+                                  <strong>媒体丢失</strong>
+                                  <span>Media Not Found</span>
+                                </div>
+                              ) : a.kind !== 'audio' ? (
+                                <img src={`/api/thumb?assetId=${encodeURIComponent(a.id)}`} alt={a.name} loading="lazy" />
+                              ) : (
+                                <IconMusic size={22} />
+                              )}
+                              {isUsed && <span className="media-used-badge">已添加</span>}
                               <span className="media-dur">{rtToSeconds(a.duration).toFixed(1)}s</span>
-                              <button className="media-add-fab" title="添加到轨道末尾" onClick={() => addAssetAt(a.id)}><IconPlus size={12} /></button>
+                              {!isMissing && (
+                                <button className="media-add-fab" title="添加到轨道末尾" onClick={() => addAssetAt(a.id)}><IconPlus size={12} /></button>
+                              )}
                             </div>
                             <div className="media-info">
                               <div className="media-name" title={a.name}>{a.name}</div>
-                              {a.kind === 'video' && !a.proxyPath && (a.codec === 'hevc' || a.codec === 'av1' || /\.mkv$/i.test(a.path)) && (
+                              {!isMissing && a.kind === 'video' && !a.proxyPath && (a.codec === 'hevc' || a.codec === 'av1' || /\.mkv$/i.test(a.path)) && (
                                 <div style={{ fontSize: 9.5, color: 'var(--amber)' }}>建议生成 H.264 代理</div>
                               )}
                               <div className="row" style={{ gap: 3 }}>
-                                <button className="btn sm" style={{ padding: '1px 5px', fontSize: 10 }} onClick={async () => {
-                                  showToast(`正在分析 ${a.name}…`);
-                                  const res = await analyzeAsset(a.id);
-                                  if (res.ok && res.project) { setProject(res.project); showToast(`完成：${res.summary?.sceneCount}镜头 / ${res.summary?.silenceCount}静音`); }
-                                  else showToast(`失败：${res.error}`);
-                                }}>分析</button>
-                                {a.kind === 'video' && (
-                                  <button className="btn sm" style={{ padding: '1px 5px', fontSize: 10 }} onClick={async () => {
-                                    showToast(`正在为 ${a.name} 生成 H.264 代理…`);
-                                    const res = await generateAssetProxy(a.id);
-                                    if (res.ok && res.project) { setProject(res.project); showToast('代理已生成，点播放器「原画」可切「代理」流畅预览'); }
-                                    else showToast(`代理失败：${res.error}`);
-                                  }}>{a.proxyPath ? '重代理' : '代理'}</button>
+                                {isMissing ? (
+                                  <button className="btn sm" style={{ padding: '1px 6px', fontSize: 10, borderColor: '#b91c1c', color: '#fecaca' }} onClick={() => handleRelinkAsset(a.id)}>重链</button>
+                                ) : (
+                                  <>
+                                    <button className="btn sm" style={{ padding: '1px 5px', fontSize: 10 }} onClick={async () => {
+                                      showToast(`正在分析 ${a.name}…`);
+                                      const res = await analyzeAsset(a.id);
+                                      if (res.ok && res.project) { setProject(res.project); showToast(`完成：${res.summary?.sceneCount}镜头 / ${res.summary?.silenceCount}静音`); }
+                                      else showToast(`失败：${res.error}`);
+                                    }}>分析</button>
+                                    {a.kind === 'video' && (
+                                      <button className="btn sm" style={{ padding: '1px 5px', fontSize: 10 }} onClick={async () => {
+                                        showToast(`正在为 ${a.name} 生成 H.264 代理…`);
+                                        const res = await generateAssetProxy(a.id);
+                                        if (res.ok && res.project) { setProject(res.project); showToast('代理已生成，点播放器「原画」可切「代理」流畅预览'); }
+                                        else showToast(`代理失败：${res.error}`);
+                                      }}>{a.proxyPath ? '重代理' : '代理'}</button>
+                                    )}
+                                    <button className="btn sm" style={{ padding: '1px 5px', fontSize: 10 }} title="在资源管理器中定位" onClick={() => handleRevealAsset(a.id)}>定位</button>
+                                  </>
                                 )}
                               </div>
                             </div>
                           </div>
-                        ))}
+                          );
+                        })}
                       </div>
                     )}
                   </>
@@ -862,16 +956,26 @@ export function App() {
               {leftTab === 'audio' && (
                 visibleAssets.length === 0 ? <div className="empty-hint">暂无含音轨的素材</div> : (
                   <div className="media-grid">
-                    {visibleAssets.map((a) => (
-                      <div key={a.id} className="media-tile" draggable onDragStart={(e) => e.dataTransfer.setData('application/cutroom-asset', a.id)}>
-                        <div className="media-thumb">
-                          <IconMusic size={22} />
+                    {visibleAssets.map((a) => {
+                      const isMissing = missingAssetIds.includes(a.id);
+                      const isUsed = project.clips.some((c) => c.assetId === a.id);
+                      return (
+                      <div key={a.id} className={`media-tile ${isMissing ? 'is-missing' : ''}`} draggable={!isMissing} onDragStart={(e) => e.dataTransfer.setData('application/cutroom-asset', a.id)}>
+                        <div className={`media-thumb ${isMissing ? 'missing' : ''}`}>
+                          {isMissing ? (
+                            <div className="media-missing-label"><strong>媒体丢失</strong><span>Media Not Found</span></div>
+                          ) : <IconMusic size={22} />}
+                          {isUsed && <span className="media-used-badge">已添加</span>}
                           <span className="media-dur">{rtToSeconds(a.duration).toFixed(1)}s</span>
-                          <button className="media-add-fab" onClick={() => addAssetAt(a.id)}><IconPlus size={12} /></button>
+                          {!isMissing && <button className="media-add-fab" onClick={() => addAssetAt(a.id)}><IconPlus size={12} /></button>}
                         </div>
-                        <div className="media-info"><div className="media-name">{a.name}</div></div>
+                        <div className="media-info">
+                          <div className="media-name">{a.name}</div>
+                          {isMissing && <button className="btn sm" style={{ padding: '1px 6px', fontSize: 10, borderColor: '#b91c1c', color: '#fecaca' }} onClick={() => handleRelinkAsset(a.id)}>重链</button>}
+                        </div>
                       </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 )
               )}
@@ -1106,12 +1210,19 @@ export function App() {
         onRedo={handleRedo}
         onSeek={seek}
         onSelectClip={selectClip}
+        onSelectMultiple={selectMultipleClips}
         onDispatch={runDispatch}
         onDropAsset={(assetId, trackId, timeSeconds) => addAssetAt(assetId, trackId, timeSeconds)}
         onDropGlobalPreset={(presetId, trackId, timeSeconds) => handleApplyGlobalPreset(presetId, trackId, timeSeconds)}
+        missingAssetIds={missingAssetIds}
         hasClipboard={Boolean(clipboardClip)}
+        hasPropsClipboard={Boolean(propsClipboard)}
         onCopyClip={handleCopyClip}
         onPasteClip={handlePasteClip}
+        onCopyProps={handleCopyProps}
+        onPasteProps={handlePasteProps}
+        onRevealAsset={handleRevealAsset}
+        onRelinkAsset={handleRelinkAsset}
         onToast={showToast}
       />
 

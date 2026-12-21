@@ -293,7 +293,7 @@ export function PreviewCanvas({
       .map((c) => (liveClipOverride && liveClipOverride.id === c.id ? liveClipOverride : c))
       .filter((c) => {
         const tr = trackMap.get(c.trackId);
-        return !tr?.hidden && playhead >= rtToSeconds(c.start) && playhead < rtToSeconds(clipEnd(c));
+        return !tr?.hidden && !c.disabled && playhead >= rtToSeconds(c.start) && playhead < rtToSeconds(clipEnd(c));
       })
       .sort((a, b) => {
         const ta = trackMap.get(a.trackId);
@@ -331,7 +331,7 @@ export function PreviewCanvas({
             try { v.currentTime = targetSrc; } catch { /* wait for metadata */ }
           }
           const vol = evalKeyframes(clip, 'audio.volume', localRt, clip.audio.volume);
-          v.muted = Boolean(tr?.muted || (hasSoloTrack && !tr?.solo) || clip.audio.muted || clip.freezeFrame);
+          v.muted = Boolean(tr?.muted || (hasSoloTrack && !tr?.solo) || clip.disabled || clip.audio.muted || clip.freezeFrame);
           v.volume = Math.max(0, Math.min(1, vol));
           v.playbackRate = Math.max(0.25, Math.min(4, clip.speed));
           if (playing && !clip.freezeFrame && !clip.reverse) v.play().catch(() => {});

@@ -6,6 +6,8 @@ import {
   clipEnd,
   isClipCompatibleWithTrack,
   projectDuration,
+  rtFormatTimecode,
+  rtFromSeconds,
   rtToSeconds,
   sortTracksForTimeline,
 } from '@cutroom/core';
@@ -42,16 +44,24 @@ interface TimelineProps {
   onRedo: () => void;
   onSeek: (t: number) => void;
   onSelectClip: (id: string | null, multi?: boolean) => void;
+  onSelectMultiple: (ids: string[]) => void;
   onDispatch: (cmds: CutroomCommand[], label?: string) => void;
   onDropAsset: (assetId: string, trackId: string, timeSeconds: number) => void;
   onDropGlobalPreset: (presetId: string, trackId: string, timeSeconds: number) => void;
+  missingAssetIds: string[];
   hasClipboard: boolean;
+  hasPropsClipboard: boolean;
   onCopyClip: (clip: Clip) => void;
   onPasteClip: (timeSeconds: number, trackId?: string) => void;
+  onCopyProps: (clip: Clip) => void;
+  onPasteProps: (clip: Clip) => void;
+  onRevealAsset: (assetId: string) => void;
+  onRelinkAsset: (assetId: string) => void;
   onToast: (msg: string) => void;
 }
 
 const LANE_H = 38;
+const CLIP_COLOR_TAGS = ['#ef4444', '#f97316', '#eab308', '#22c55e', '#06b6d4', '#3b82f6', '#a855f7', '#ec4899'];
 
 export function Timeline({
   project,
@@ -64,12 +74,19 @@ export function Timeline({
   onRedo,
   onSeek,
   onSelectClip,
+  onSelectMultiple,
   onDispatch,
   onDropAsset,
   onDropGlobalPreset,
+  missingAssetIds,
   hasClipboard,
+  hasPropsClipboard,
   onCopyClip,
   onPasteClip,
+  onCopyProps,
+  onPasteProps,
+  onRevealAsset,
+  onRelinkAsset,
   onToast,
 }: TimelineProps) {
   const [pxPerSec, setPxPerSec] = useState(88);
@@ -451,22 +468,26 @@ export function Timeline({
                     const peaks = c.assetId ? waveforms[c.assetId] : undefined;
                     const kfTimes = Object.values(c.keyframes).flat().map((k) => rtToSeconds(k.time));
                     const isVisual = (c.kind === 'video' || c.kind === 'image') && c.assetId;
+                    const isMissing = Boolean(c.assetId && missingAssetIds.includes(c.assetId));
+                    const durTc = rtFormatTimecode(rtFromSeconds(effDur, project.settings.timebase), project.settings.fps);
                     return (
                       <div
                         key={c.id}
-                        className={`tl-clip kind-${c.kind} ${selectedClipIds.includes(c.id) ? 'selected' : ''} ${isDragging ? 'dragging' : ''}`}
+                        className={`tl-clip kind-${c.kind} ${selectedClipIds.includes(c.id) ? 'selected' : ''} ${isDragging ? 'dragging' : ''} ${c.disabled ? 'is-disabled' : ''} ${isMissing ? 'is-missing' : ''}`}
                         style={{
                           left,
                           width,
-                          backgroundImage: isVisual ? `url(/api/thumb?assetId=${encodeURIComponent(c.assetId!)})` : undefined,
+                          backgroundImage: isVisual && !isMissing ? `url(/api/thumb?assetId=${encodeURIComponent(c.assetId!)})` : undefined,
+                          borderLeft: c.colorLabel ? `4px solid ${c.colorLabel}` : undefined,
                         }}
+                        title={`${c.text?.content ?? c.name} · ${durTc}${c.disabled ? ' (已停用)' : ''}${isMissing ? ' (媒体丢失)' : ''}`}
                         onClick={(e) => { e.stopPropagation(); onSelectClip(c.id, e.shiftKey || e.ctrlKey || e.metaKey); }}
                         onContextMenu={(e) => {
                           e.preventDefault();
                           e.stopPropagation();
                           onSelectClip(c.id, false);
                           setReplaceMenuOpen(false);
-                          setCtxMenu({ x: Math.min(window.innerWidth - 210, e.clientX), y: Math.min(window.innerHeight - 330, e.clientY), clip: c, trackId: tr.id, timeSec: clientXToSec(e.clientX) });
+                          setCtxMenu({ x: Math.max(12, Math.min(window.innerWidth - 220, e.clientX)), y: Math.max(12, Math.min(window.innerHeight - 520, e.clientY)), clip: c, trackId: tr.id, timeSec: clientXToSec(e.clientX) });
                         }}
                         onMouseDown={(e) => startClipDrag(e, c, 'move')}
                       >
@@ -478,8 +499,14 @@ export function Timeline({
                             ))}
                           </div>
                         )}
-                        <span className="tl-clip-label">{c.text?.content ?? c.name}</span>
-                        {(c.kind === 'video' || c.kind === 'audio') && (
+                        <span className="tl-clip-label">
+                          {c.kind === 'text' && <span className="tl-text-glyph">A|</span>}
+                          <span>{c.text?.content?.replace(/\n/g, ' ') ?? c.name}</span>
+                          {width >= 96 && <span className="tl-clip-dur">{durTc}</span>}
+                          {c.disabled && <span className="tl-clip-flag">停用</span>}
+                          {isMissing && <span className="tl-clip-flag missing">丢失</span>}
+                        </span>
+                        {(c.kind === 'video' || c.kind === 'audio') && c.speed !== 1 && (
                           <span className="tl-speed-badge">{c.speed.toFixed(2)}x</span>
                         )}
                         {kfTimes.map((kt, idx) => (
@@ -519,7 +546,53 @@ export function Timeline({
               <button className="tl-ctx-item" onClick={() => { onDispatch([{ type: 'duplicate_clip', clipId: ctxMenu.clip!.id }], '创建副本'); setCtxMenu(null); }}>
                 <span>创建副本</span><kbd>Ctrl+D</kbd>
               </button>
+              <button className="tl-ctx-item" onClick={() => { onCopyProps(ctxMenu.clip!); setCtxMenu(null); }}>
+                <span>复制属性</span>
+              </button>
+              <button className="tl-ctx-item" disabled={!hasPropsClipboard} onClick={() => { onPasteProps(ctxMenu.clip!); setCtxMenu(null); }}>
+                <span>粘贴属性</span>
+              </button>
+              <button className="tl-ctx-item" onClick={() => {
+                const nextDisabled = !ctxMenu.clip!.disabled;
+                onDispatch([{ type: 'set_clip_flags', clipId: ctxMenu.clip!.id, disabled: nextDisabled }], nextDisabled ? '停用片段' : '启用片段');
+                setCtxMenu(null);
+              }}>
+                <span>{ctxMenu.clip.disabled ? '启用片段' : '停用片段'}</span>
+              </button>
+              <div className="tl-ctx-colors">
+                {CLIP_COLOR_TAGS.map((hex) => (
+                  <button
+                    key={hex}
+                    className={`tl-color-dot ${ctxMenu.clip!.colorLabel === hex ? 'active' : ''}`}
+                    style={{ background: hex }}
+                    title="设置片段颜色标签"
+                    onClick={() => { onDispatch([{ type: 'set_clip_flags', clipId: ctxMenu.clip!.id, colorLabel: hex }], '颜色标签'); setCtxMenu(null); }}
+                  />
+                ))}
+                <button className="tl-color-reset" title="清除颜色标签" onClick={() => { onDispatch([{ type: 'set_clip_flags', clipId: ctxMenu.clip!.id, colorLabel: null }], '清除颜色标签'); setCtxMenu(null); }}>×</button>
+              </div>
+              {ctxMenu.clip.colorLabel && (
+                <button className="tl-ctx-item" onClick={() => {
+                  const same = project.clips.filter((x) => x.colorLabel === ctxMenu.clip!.colorLabel).map((x) => x.id);
+                  onSelectMultiple(same);
+                  onToast(`已选中 ${same.length} 个同色片段`);
+                  setCtxMenu(null);
+                }}>
+                  <span>选同色片段</span>
+                </button>
+              )}
               <div className="tl-ctx-sep" />
+              {ctxMenu.clip.assetId && (
+                missingAssetIds.includes(ctxMenu.clip.assetId) ? (
+                  <button className="tl-ctx-item" style={{ color: '#fecaca' }} onClick={() => { onRelinkAsset(ctxMenu.clip!.assetId!); setCtxMenu(null); }}>
+                    <span>重链丢失素材…</span>
+                  </button>
+                ) : (
+                  <button className="tl-ctx-item" onClick={() => { onRevealAsset(ctxMenu.clip!.assetId!); setCtxMenu(null); }}>
+                    <span>打开文件所在位置</span>
+                  </button>
+                )
+              )}
               {ctxMenu.clip.kind === 'video' && (
                 <button className="tl-ctx-item" onClick={() => { onDispatch([{ type: 'extract_audio', clipId: ctxMenu.clip!.id, muteOriginal: true }], '分离音频'); setCtxMenu(null); onToast('已分离独立音轨并静音原片'); }}>
                   <span>分离音频</span>

@@ -329,6 +329,20 @@ export const COMMAND_SCHEMAS: CommandDescriptor[] = [
     example: { type: 'set_stabilize', clipId: 'clip_abc', enabled: true },
   },
   {
+    type: 'set_clip_flags',
+    category: 'clip',
+    summary: 'Enable/disable a clip (skips preview/export) or assign/clear its timeline colorLabel tag.',
+    params: { clipId: 'string', disabled: 'boolean?', colorLabel: 'string|null?' },
+    example: { type: 'set_clip_flags', clipId: 'clip_abc', disabled: true, colorLabel: '#ef4444' },
+  },
+  {
+    type: 'relink_asset',
+    category: 'clip',
+    summary: 'Relink an existing MediaAsset to a new local file path without breaking timeline clip references.',
+    params: { assetId: 'string', path: 'string' },
+    example: { type: 'relink_asset', assetId: 'asset_abc', path: 'E:\\media\\018.webp' },
+  },
+  {
     type: 'add_mask',
     category: 'mask',
     summary: 'Append an extra mask to a clip (multi-mask stacking like Jianying).',
@@ -1562,6 +1576,37 @@ export function executeCommand(project: CutroomProject, cmd: CutroomCommand): Co
           message: `Removed ${targetWords.length} word(s) (-${removedSec.toFixed(2)}s across ${hostClips.length} clip(s)).`,
           createdIds,
           data: { removedWords: targetWords.length, removedSeconds: Number(removedSec.toFixed(3)), cutCount: cuts.length },
+        };
+      }
+
+      case 'set_clip_flags': {
+        const clip = findClip(project, cmd.clipId);
+        if (typeof cmd.disabled === 'boolean') clip.disabled = cmd.disabled;
+        if (cmd.colorLabel === null || cmd.colorLabel === '') clip.colorLabel = undefined;
+        else if (typeof cmd.colorLabel === 'string') clip.colorLabel = cmd.colorLabel.trim();
+        return {
+          type: cmd.type,
+          ok: true,
+          message: `Updated flags on clip "${clip.name}".`,
+          affectedIds: [clip.id],
+          data: { disabled: Boolean(clip.disabled), colorLabel: clip.colorLabel ?? null },
+        };
+      }
+
+      case 'relink_asset': {
+        const assetId = typeof cmd.assetId === 'string' ? cmd.assetId : '';
+        const newPath = typeof cmd.path === 'string' ? cmd.path.trim() : '';
+        const asset = project.assets.find((a) => a.id === assetId);
+        if (!asset) throw new CommandFailure({ code: 'ASSET_NOT_FOUND', message: `Asset "${assetId}" not found.` });
+        if (!newPath) throw new CommandFailure({ code: 'INVALID_PATH', message: 'Relink path cannot be empty.' });
+        const prevPath = asset.path;
+        asset.path = newPath;
+        return {
+          type: cmd.type,
+          ok: true,
+          message: `Relinked "${asset.name}" to ${newPath}.`,
+          affectedIds: [asset.id],
+          data: { prevPath, path: newPath },
         };
       }
 

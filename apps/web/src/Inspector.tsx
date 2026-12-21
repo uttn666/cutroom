@@ -158,10 +158,12 @@ export function Inspector({
 
   useEffect(() => {
     setDraft(clip);
-    if (clip?.kind === 'text') setMainTab('text');
-    else if (clip?.kind === 'audio') setMainTab('audio');
-    else if (clip?.kind === 'effect') setMainTab('color');
-    else if (clip && mainTab === 'text') setMainTab('video');
+    if (!clip) return;
+    if (clip.kind === 'text') setMainTab('text');
+    else if (clip.kind === 'audio') setMainTab('audio');
+    else if (clip.kind === 'effect') setMainTab('color');
+    else if (clip.kind === 'image' && (mainTab === 'text' || mainTab === 'audio' || mainTab === 'speed')) setMainTab('video');
+    else if (mainTab === 'text') setMainTab('video');
   }, [clip?.id, project.revision]);
 
   if (!clip || !draft) {
@@ -305,9 +307,11 @@ export function Inspector({
     ? [{ key: 'audio', label: '音频' }, { key: 'speed', label: '变速' }]
     : clip.kind === 'effect'
       ? [{ key: 'color', label: '调节' }]
-      : clip.kind === 'text'
-        ? [{ key: 'text', label: '文本' }, { key: 'video', label: '画面' }, { key: 'anim', label: '动画' }, { key: 'color', label: '调节' }]
-        : [{ key: 'video', label: '画面' }, { key: 'audio', label: '音频' }, { key: 'speed', label: '变速' }, { key: 'anim', label: '动画' }, { key: 'color', label: '调节' }];
+      : clip.kind === 'image'
+        ? [{ key: 'video', label: '画面' }, { key: 'anim', label: '动画' }, { key: 'color', label: '调节' }]
+        : clip.kind === 'text'
+          ? [{ key: 'text', label: '文本' }, { key: 'video', label: '画面' }, { key: 'anim', label: '动画' }, { key: 'color', label: '调节' }]
+          : [{ key: 'video', label: '画面' }, { key: 'audio', label: '音频' }, { key: 'speed', label: '变速' }, { key: 'anim', label: '动画' }, { key: 'color', label: '调节' }];
 
   const maskList = draft.masks && draft.masks.length > 0
     ? draft.masks

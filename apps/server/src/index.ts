@@ -1,3 +1,4 @@
+import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -727,11 +728,13 @@ const server = http.createServer(async (req, res) => {
     if (pathname === '/api/state' && req.method === 'GET') {
       const liveIds = new Set(session.project.clips.map((c) => c.id));
       viewState.selectedClipIds = viewState.selectedClipIds.filter((id) => liveIds.has(id));
+      const missingAssetIds = session.project.assets.filter((a) => !fs.existsSync(a.path)).map((a) => a.id);
       sendJson(res, 200, {
         project: session.project,
         projectPath,
         history: session.getHistorySummary(),
         audit: auditTimeline(session.project),
+        missingAssetIds,
         viewState,
         automation: { host: HOST, port: actualServerPort, mode: 'window' },
       });
@@ -999,6 +1002,34 @@ const server = http.createServer(async (req, res) => {
       persist();
       broadcast('state', { revision: session.project.revision, actor: 'human' });
       sendJson(res, 200, { ok: true, asset, project: session.project });
+      return;
+    }
+
+    if (pathname === '/api/assets/relink' && req.method === 'POST') {
+      const body = await readJson<{ assetId: string; newPath: string }>(req);
+      const target = (body.newPath ?? '').trim().replace(/^"(.*)"$/, '$1');
+      if (!target || !fs.existsSync(target)) {
+        sendJson(res, 400, { ok: false, error: `文件不存在：${target || '(空路径)'}` });
+        return;
+      }
+      const out = session.dispatch([{ type: 'relink_asset', assetId: body.assetId, path: target }], { actor: 'human', label: '重链素材' });
+      if (!out.ok) { sendJson(res, 400, { ok: false, error: out.results[0]?.message ?? '重链失败' }); return; }
+      persist();
+      broadcast('state', { revision: session.project.revision, actor: 'human' });
+      sendJson(res, 200, { ok: true, project: session.project, history: session.getHistorySummary(), audit: auditTimeline(session.project) });
+      return;
+    }
+
+    if (pathname === '/api/assets/reveal' && req.method === 'POST') {
+      const body = await readJson<{ assetId: string }>(req);
+      const asset = session.project.assets.find((a) => a.id === body.assetId);
+      if (!asset) { sendJson(res, 404, { ok: false, error: '未找到素材' }); return; }
+      if (!fs.existsSync(asset.path)) { sendJson(res, 404, { ok: false, error: `文件已丢失：${asset.path}` }); return; }
+      const abs = path.resolve(asset.path);
+      if (process.platform === 'win32') spawn('explorer.exe', [`/select,${abs}`], { detached: true, stdio: 'ignore' }).unref();
+      else if (process.platform === 'darwin') spawn('open', ['-R', abs], { detached: true, stdio: 'ignore' }).unref();
+      else spawn('xdg-open', [path.dirname(abs)], { detached: true, stdio: 'ignore' }).unref();
+      sendJson(res, 200, { ok: true, path: abs });
       return;
     }
 

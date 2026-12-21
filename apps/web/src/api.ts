@@ -29,6 +29,7 @@ export interface StudioState {
   projectPath: string;
   history: HistorySummary;
   audit: AuditReport;
+  missingAssetIds?: string[];
   automation?: { host: string; port: number; mode: 'window' | 'headless' };
 }
 
@@ -66,6 +67,24 @@ export async function fetchState(): Promise<StudioState> {
   const res = await fetch('/api/state');
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   return (await res.json()) as StudioState;
+}
+
+export async function relinkAssetApi(assetId: string, newPath: string) {
+  const res = await fetch('/api/assets/relink', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ assetId, newPath }),
+  });
+  return (await res.json()) as { ok: boolean; error?: string; project?: CutroomProject; history?: HistorySummary; audit?: AuditReport };
+}
+
+export async function revealAssetApi(assetId: string) {
+  const res = await fetch('/api/assets/reveal', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ assetId }),
+  });
+  return (await res.json()) as { ok: boolean; error?: string; path?: string };
 }
 
 export async function fetchDrafts(): Promise<DraftsPayload> {

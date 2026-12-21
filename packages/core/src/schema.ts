@@ -170,6 +170,8 @@ export interface Clip {
   transitionOut?: ClipTransition;
   keyframes: Record<string, Keyframe[]>; // e.g. 'transform.scaleX', 'transform.x', 'audio.volume', 'transform.opacity'
   compoundTimelineId?: string; // points into project.compoundTimelines
+  disabled?: boolean;          // Jianying-style clip disable (skip in preview/export, keep on timeline)
+  colorLabel?: string;         // optional timeline clip color tag hex (for select-same-color)
   tags: string[];
 }
 
