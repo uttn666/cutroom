@@ -1,11 +1,32 @@
 import { type CutroomProject, type TextStyle, clipEnd, defaultTextStyle, makeId } from './schema.js';
 import { rt, rtFromSeconds, rtFormatSrt, rtToSeconds } from './time.js';
 
+const SUBTITLE_TRACK_RE = /字幕|subtitle|caption|\bsrt\b/i;
+
 export function exportProjectToSrt(project: CutroomProject, trackId?: string): string {
-  const textClips = project.clips
-    .filter((c) => c.kind === 'text' && c.text && (!trackId || c.trackId === trackId))
-    .sort((a, b) => a.start.value - b.start.value);
-  return textClips
+  const trackMap = new Map(project.tracks.map((t) => [t.id, t]));
+  const visibleText = project.clips.filter(
+    (c) => c.kind === 'text' && c.text && !trackMap.get(c.trackId)?.hidden,
+  );
+  let textClips = visibleText;
+  if (trackId) {
+    textClips = project.clips.filter((c) => c.kind === 'text' && c.text && c.trackId === trackId);
+  } else {
+    const namedSubTrackIds = new Set(
+      project.tracks.filter((t) => t.kind === 'text' && !t.hidden && SUBTITLE_TRACK_RE.test(t.name)).map((t) => t.id),
+    );
+    const onNamedSub = visibleText.filter((c) => namedSubTrackIds.has(c.trackId));
+    const tagged = visibleText.filter((c) => c.tags.includes('subtitle'));
+    const onCanonical = visibleText.filter((c) => c.trackId === 'trk_t1');
+    if (tagged.length > 0 || onNamedSub.length > 0) {
+      const picked = new Set([...tagged, ...onNamedSub].map((c) => c.id));
+      textClips = visibleText.filter((c) => picked.has(c.id));
+    } else if (onCanonical.length > 0) {
+      textClips = onCanonical;
+    }
+  }
+  return [...textClips]
+    .sort((a, b) => a.start.value - b.start.value)
     .map((c, idx) => `${idx + 1}\n${rtFormatSrt(c.start)} --> ${rtFormatSrt(clipEnd(c))}\n${c.text!.content}\n`)
     .join('\n');
 }

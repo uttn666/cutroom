@@ -360,6 +360,7 @@ async function handleAutomationMethod(method: string, params: Record<string, unk
         crf: typeof params.crf === 'number' ? params.crf : undefined,
         burnSubtitles: params.burnSubtitles !== false,
         exportSrt: params.exportSrt === true,
+        srtTrackId: typeof params.srtTrackId === 'string' && params.srtTrackId ? params.srtTrackId : undefined,
         audioOnly: params.audioOnly === true,
         rangeStart: typeof params.rangeStart === 'number' ? params.rangeStart : undefined,
         rangeEnd: typeof params.rangeEnd === 'number' ? params.rangeEnd : undefined,
@@ -1059,7 +1060,7 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (pathname === '/api/export' && req.method === 'POST') {
-      const body = await readJson<{ codec?: 'h264' | 'hevc' | 'av1'; width?: number; height?: number; fps?: number; crf?: number; burnSubtitles?: boolean; exportSrt?: boolean; audioOnly?: boolean; outputPath?: string }>(req);
+      const body = await readJson<{ codec?: 'h264' | 'hevc' | 'av1'; width?: number; height?: number; fps?: number; crf?: number; burnSubtitles?: boolean; exportSrt?: boolean; srtTrackId?: string; audioOnly?: boolean; outputPath?: string }>(req);
       const ext = body.audioOnly ? '.mp3' : '.mp4';
       const outPath = body.outputPath || path.join(getCutroomDataDir(), 'exports', `${session.project.name.replace(/[^\w\u4e00-\u9fa5-]/g, '_')}_${Date.now()}${ext}`);
       const out = await exportProject(session.project, { ...body, outputPath: outPath });
@@ -1068,7 +1069,8 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (pathname === '/api/srt/export' && req.method === 'GET') {
-      const srt = exportProjectToSrt(session.project);
+      const trackId = parsedUrl.searchParams.get('trackId') || undefined;
+      const srt = exportProjectToSrt(session.project, trackId);
       res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8', 'Content-Disposition': `attachment; filename="${session.project.id}.srt"` });
       res.end(srt);
       return;

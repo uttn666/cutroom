@@ -570,6 +570,7 @@ export class CutroomBackend {
           crf: typeof params.crf === 'number' ? params.crf : undefined,
           burnSubtitles: params.burnSubtitles !== false,
           exportSrt: params.exportSrt === true,
+          srtTrackId: typeof params.srtTrackId === 'string' && params.srtTrackId ? params.srtTrackId : undefined,
           audioOnly: params.audioOnly === true,
           rangeStart: typeof params.rangeStart === 'number' ? params.rangeStart : undefined,
           rangeEnd: typeof params.rangeEnd === 'number' ? params.rangeEnd : undefined,

@@ -270,3 +270,43 @@ test('exportProjectToAss preserves transform, shadow layer, box layer, rotation,
   assert.doesNotMatch(steadyAss, /\\t\(/);
   assert.match(steadyAss, /\\1a&H33&/);
 });
+
+test('exportProjectToSrt excludes persistent title/kicker/footnote tracks and honors explicit trackId', () => {
+  const s = new EditorSession(createEmptyProject('SRT 过滤测试', { width: 1920, height: 1080 }));
+  s.dispatch([
+    { type: 'add_track', kind: 'text', name: '主标题' },
+    { type: 'add_track', kind: 'text', name: '脚注' },
+    { type: 'add_track', kind: 'text', name: '字幕 T1' },
+  ]);
+  const titleTrk = s.project.tracks.find((t) => t.name === '主标题').id;
+  const footTrk = s.project.tracks.find((t) => t.name === '脚注').id;
+  const subTrk = s.project.tracks.find((t) => t.name === '字幕 T1').id;
+  s.dispatch([
+    { type: 'add_clip', trackId: titleTrk, kind: 'text', start: 0, duration: 43, text: '烂醉\n乒乓' },
+    { type: 'add_clip', trackId: footTrk, kind: 'text', start: 0, duration: 43, text: '漫画陪看 · 01' },
+    { type: 'add_clip', trackId: subTrk, kind: 'text', start: 0.1, duration: 1.5, text: '首先，书不接上回。' },
+    { type: 'add_clip', trackId: subTrk, kind: 'text', start: 1.8, duration: 2.0, text: '我们回归正题。' },
+  ]);
+
+  const defaultSrt = exportProjectToSrt(s.project);
+  assert.ok(defaultSrt.includes('首先，书不接上回。'));
+  assert.ok(defaultSrt.includes('我们回归正题。'));
+  assert.ok(!defaultSrt.includes('烂醉'));
+  assert.ok(!defaultSrt.includes('漫画陪看'));
+  assert.equal(defaultSrt.trim().split(/\n\n+/).length, 2);
+
+  // Explicit trackId overrides default filtering
+  const titleOnly = exportProjectToSrt(s.project, titleTrk);
+  assert.ok(titleOnly.includes('烂醉\n乒乓'));
+  assert.ok(!titleOnly.includes('首先'));
+
+  // Tagged subtitle clip on a generic track is included without pulling in decorative tracks
+  s.dispatch([{ type: 'add_track', kind: 'text', name: '补充轨' }]);
+  const extraTrk = s.project.tracks.find((t) => t.name === '补充轨').id;
+  const taggedAdd = s.dispatch([{ type: 'add_clip', trackId: extraTrk, kind: 'text', start: 4, duration: 1, text: '画外音' }]);
+  s.project.clips.find((c) => c.id === taggedAdd.results[0].createdIds[0]).tags.push('subtitle');
+  const withTagged = exportProjectToSrt(s.project);
+  assert.equal(withTagged.trim().split(/\n\n+/).length, 3);
+  assert.ok(withTagged.includes('画外音'));
+  assert.ok(!withTagged.includes('烂醉'));
+});

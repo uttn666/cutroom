@@ -256,6 +256,7 @@ server.tool(
     crf: z.number().int().min(0).max(51).optional(),
     burnSubtitles: z.boolean().default(true),
     exportSrt: z.boolean().default(false),
+    srtTrackId: z.string().optional().describe('Optional text trackId to export into the sidecar .srt; defaults to subtitle-tagged clips / subtitle tracks only.'),
     audioOnly: z.boolean().default(false),
     rangeStart: z.number().optional(),
     rangeEnd: z.number().optional(),

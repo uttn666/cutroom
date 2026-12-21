@@ -28,6 +28,7 @@ export interface ExportOptions {
   crf?: number;
   burnSubtitles?: boolean;
   exportSrt?: boolean;
+  srtTrackId?: string;
   audioOnly?: boolean;
   rangeStart?: number;
   rangeEnd?: number;
@@ -461,7 +462,7 @@ export async function exportProject(project: CutroomProject, options: ExportOpti
   let srtPath: string | undefined;
   if (options.exportSrt) {
     srtPath = outAbs.replace(/\.[^.]+$/, '') + '.srt';
-    fs.writeFileSync(srtPath, exportProjectToSrt(project), 'utf8');
+    fs.writeFileSync(srtPath, exportProjectToSrt(project, options.srtTrackId), 'utf8');
   }
 
   const trackMap = new Map(project.tracks.map((t) => [t.id, t]));
