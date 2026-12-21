@@ -1,0 +1,30 @@
+{
+  "name": "cutroom",
+  "version": "0.1.0",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "description": "Local-first, open-source, AI-native video editor (CapCut-style) with unified command bus, MCP server, and zero VIP locks.",
+  "workspaces": [
+    "packages/core",
+    "packages/engine",
+    "packages/mcp",
+    "apps/server",
+    "apps/web"
+  ],
+  "scripts": {
+    "build": "npm run build --workspace=@cutroom/core && npm run build --workspace=@cutroom/engine && npm run build --workspace=@cutroom/mcp && npm run build --workspace=@cutroom/server && npm run build --workspace=@cutroom/web",
+    "build:backend": "npm run build --workspace=@cutroom/core && npm run build --workspace=@cutroom/engine && npm run build --workspace=@cutroom/mcp && npm run build --workspace=@cutroom/server",
+    "start": "node apps/server/dist/index.js",
+    "mcp": "node packages/mcp/dist/server.js",
+    "cli": "node packages/mcp/dist/cli.js",
+    "test": "node --test tests/*.test.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "typescript": "^5.7.0"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}
