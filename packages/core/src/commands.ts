@@ -1273,15 +1273,14 @@ export function executeCommand(project: CutroomProject, cmd: CutroomCommand): Co
             );
           }
           const sortedKfs = kfs.sort((a, b) => a.time.value - b.time.value);
-          // Collapse duplicate timestamps (keep latest target value at identical times)
+          // Keep distinct step-boundary values at identical timestamps; collapse only identical (time, value) duplicates
           const deduped: Keyframe[] = [];
           for (const kf of sortedKfs) {
             const prev = deduped[deduped.length - 1];
-            if (prev && Math.abs(prev.time.value - kf.time.value) < 90) {
-              prev.value = kf.value;
-            } else {
-              deduped.push(kf);
+            if (prev && Math.abs(prev.time.value - kf.time.value) < 90 && Math.abs(prev.value - kf.value) < 0.0001) {
+              continue;
             }
+            deduped.push(kf);
           }
           bgm.keyframes['audio.volume'] = deduped;
           affected.push(bgm.id);

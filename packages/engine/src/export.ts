@@ -99,26 +99,19 @@ function buildAtempoChain(speed: number): string[] {
 function buildVolumeExpression(clip: Clip, localOffset: number = 0): string {
   const kfs = clip.keyframes['audio.volume'];
   if (!kfs || kfs.length === 0) return String(Math.max(0, clip.audio.volume).toFixed(4));
-  const sorted = [...kfs].sort((a, b) => a.time.value - b.time.value);
-  // Deduplicate identical timestamps (keep last value at that timestamp) so segments are never degenerate
-  const pts: Array<{ t: number; v: number }> = [];
-  for (const k of sorted) {
-    const t = rtToSeconds(k.time);
-    const v = Math.max(0, k.value);
-    const prev = pts[pts.length - 1];
-    if (prev && Math.abs(t - prev.t) < 0.001) {
-      prev.v = v;
-    } else {
-      pts.push({ t, v });
-    }
-  }
+  // Preserve input order within identical timestamps so step transitions like
+  // (0, 0.2) -> (0, 0.08) -> (4, 0.08) -> (4, 0.2) hold flat 0.08 on [0, 4).
+  const pts = kfs
+    .map((k, idx) => ({ t: rtToSeconds(k.time), v: Math.max(0, k.value), idx }))
+    .sort((a, b) => (Math.abs(a.t - b.t) > 0.0005 ? a.t - b.t : a.idx - b.idx));
   if (pts.length === 1) return pts[0]!.v.toFixed(4);
   const tVar = localOffset > 0.001 ? `(t+${localOffset.toFixed(4)})` : 't';
   let expr = pts[pts.length - 1]!.v.toFixed(4);
   for (let i = pts.length - 2; i >= 0; i--) {
     const a = pts[i]!;
     const b = pts[i + 1]!;
-    const dt = Math.max(0.001, b.t - a.t);
+    const dt = b.t - a.t;
+    if (dt < 0.001) continue; // zero-width step boundary: keep incoming/outgoing segments intact
     const seg = `(${a.v.toFixed(4)}+(${(b.v - a.v).toFixed(4)})*(${tVar}-${a.t.toFixed(4)})/${dt.toFixed(4)})`;
     expr = `if(lt(${tVar},${b.t.toFixed(4)}),${seg},${expr})`;
   }

@@ -59,6 +59,16 @@ export function importSrtToProject(
   return added;
 }
 
+function hexToAssColor(hex: string | undefined, fallback: string): string {
+  const raw = (hex || fallback).replace('#', '').trim();
+  const full = raw.length === 3 ? raw.split('').map((c) => c + c).join('') : raw;
+  if (!/^[0-9a-fA-F]{6}$/.test(full)) return fallback;
+  const rr = full.slice(0, 2);
+  const gg = full.slice(2, 4);
+  const bb = full.slice(4, 6);
+  return `&H00${bb}${gg}${rr}`.toUpperCase();
+}
+
 export function exportProjectToAss(project: CutroomProject, trackId?: string): string {
   const { width, height } = project.settings;
   const header = `[Script Info]
@@ -81,10 +91,20 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     const c = cs % 100;
     return `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}.${String(c).padStart(2, '0')}`;
   };
+  const scaleY = height / 1080;
   const body = project.clips
     .filter((c) => c.kind === 'text' && c.text && (!trackId || c.trackId === trackId))
     .sort((a, b) => a.start.value - b.start.value)
-    .map((c) => `Dialogue: 0,${fmt(rtToSeconds(c.start))},${fmt(rtToSeconds(clipEnd(c)))},Default,,0,0,0,,${c.text!.content.replace(/\n/g, '\\N')}`)
+    .map((c) => {
+      const st = c.text!;
+      const fs = Math.max(12, Math.round((st.fontSize || 54) * scaleY));
+      const bord = Math.max(0, Math.round((st.strokeWidth ?? 3) * scaleY));
+      const prim = hexToAssColor(st.color, '&H00FFFFFF');
+      const outl = hexToAssColor(st.strokeColor, '&H00000000');
+      const bold = st.bold ? 1 : 0;
+      const tags = `{\\fs${fs}\\c${prim}&\\3c${outl}&\\bord${bord}\\b${bold}}`;
+      return `Dialogue: 0,${fmt(rtToSeconds(c.start))},${fmt(rtToSeconds(clipEnd(c)))},Default,,0,0,0,,${tags}${st.content.replace(/\n/g, '\\N')}`;
+    })
     .join('\n');
   return header + body + '\n';
 }
