@@ -503,6 +503,12 @@ async function handleAutomationMethod(method: string, params: Record<string, unk
           name: `${clip.name} [抠图]`, start: clipStartSec, duration: clip.duration.value / clip.duration.rate, tags: ['cutout'],
         }], { label: `智能抠图 ${clip.name}`, actor: 'agent' });
         createdClipId = dr.results[0]?.createdIds?.[0];
+        if (createdClipId) {
+          const follow: CutroomCommand[] = [{ type: 'set_transform', clipId: createdClipId, transform: structuredClone(clip.transform) }];
+          if (clip.animation) follow.push({ type: 'set_animation', clipId: createdClipId, animation: structuredClone(clip.animation) });
+          if (clip.kind === 'image' && params.disableOriginal !== false) follow.push({ type: 'set_clip_flags', clipId: clip.id, disabled: true });
+          session.dispatch(follow, { label: `同步抠图位置 ${clip.name}`, actor: 'agent' });
+        }
       }
       persist();
       broadcast('state', { revision: session.project.revision, actor: 'agent' });
@@ -671,28 +677,45 @@ async function handleAutomationMethod(method: string, params: Record<string, unk
       dnAsset.name = `${clip.name} (降噪).wav`;
       dnAsset.tags = ['denoise', 'deepfilternet3'];
       registerAsset(session.project, dnAsset);
-      let audioTrackId = session.project.tracks.find((t) => t.kind === 'audio')?.id;
       const cmds: CutroomCommand[] = [];
-      if (!audioTrackId) {
-        const tRes = session.dispatch([{ type: 'add_track', kind: 'audio', name: '配音 A1' }], { label: '新建降噪音频轨', actor: 'agent' });
-        audioTrackId = tRes.results[0]?.createdIds?.[0];
+      let targetTrackId = session.project.tracks.find(
+        (t) => t.kind === 'audio' && t.id !== clip.trackId && !session.project.clips.some(
+          (c) => c.trackId === t.id && clipStart < (c.start.value + c.duration.value) / c.start.rate - 0.01 && clipStart + clipDur > c.start.value / c.start.rate + 0.01,
+        ),
+      )?.id;
+      if (!targetTrackId) {
+        const idx = session.project.tracks.filter((t) => t.kind === 'audio').length + 1;
+        const tRes = session.dispatch([{ type: 'add_track', kind: 'audio', name: `降噪 A${idx}` }], { label: '新建降噪音频轨', actor: 'agent' });
+        targetTrackId = tRes.results[0]?.createdIds?.[0];
       }
-      if (params.muteOriginal !== false && clip.kind !== 'audio') {
+      if (params.muteOriginal !== false) {
         cmds.push({ type: 'set_audio', clipId: clip.id, audio: { muted: true } });
       }
-      const targetTrackId = clip.kind === 'audio' ? clip.trackId : audioTrackId!;
-      const placeStart = clip.kind === 'audio' ? clipStart + clipDur + 0.1 : clipStart;
       cmds.push({
         type: 'add_clip',
-        trackId: targetTrackId,
+        trackId: targetTrackId!,
         assetId: dnAsset.id,
         kind: 'audio',
         name: `${clip.name} [降噪]`,
-        start: placeStart,
+        start: clipStart,
         duration: clipDur,
         voiceRole: clip.audio.voiceRole ?? 'dialogue',
       });
       const placeRes = session.dispatch(cmds, { label: `AI 神经降噪 ${clip.name}`, actor: 'agent' });
+      const createdClipId = placeRes.results.find((r) => r.type === 'add_clip')?.createdIds?.[0];
+      if (createdClipId) {
+        session.dispatch([{
+          type: 'set_audio',
+          clipId: createdClipId,
+          audio: {
+            volume: clip.audio.volume,
+            pan: clip.audio.pan,
+            fadeInSeconds: clip.audio.fadeIn.value / clip.audio.fadeIn.rate,
+            fadeOutSeconds: clip.audio.fadeOut.value / clip.audio.fadeOut.rate,
+            voiceRole: clip.audio.voiceRole ?? 'dialogue',
+          },
+        }], { label: '保留原音频包络', actor: 'agent' });
+      }
       persist();
       broadcast('state', { revision: session.project.revision, actor: 'agent' });
       return { ...res, assetId: dnAsset.id, createdClipId: placeRes.results.flatMap((r) => r.createdIds ?? [])[0] };
@@ -1233,6 +1256,13 @@ const server = http.createServer(async (req, res) => {
         duration: clip.duration.value / clip.duration.rate,
         tags: ['cutout'],
       }], { label: `智能抠图 ${clip.name}` });
+      const newCutId = dispatchRes.results[0]?.createdIds?.[0];
+      if (newCutId) {
+        const follow: CutroomCommand[] = [{ type: 'set_transform', clipId: newCutId, transform: structuredClone(clip.transform) }];
+        if (clip.animation) follow.push({ type: 'set_animation', clipId: newCutId, animation: structuredClone(clip.animation) });
+        if (clip.kind === 'image') follow.push({ type: 'set_clip_flags', clipId: clip.id, disabled: true });
+        session.dispatch(follow, { label: `同步抠图位置 ${clip.name}` });
+      }
       persist();
       broadcast('state', { revision: session.project.revision, actor: 'human' });
       sendJson(res, 200, {

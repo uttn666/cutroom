@@ -390,3 +390,31 @@ test('apply_subtitle_style_all syncs style without overwriting content, and reso
   s.undo();
   assert.equal(s.project.clips.find((c) => c.id === bannerId).trackId, subTrk);
 });
+
+test('auditTimeline flags BLACK_TAIL and transcript_to_subtitles skips empty punctuation and clamps overlaps', () => {
+  const s = new EditorSession(createEmptyProject('黑尾与断句测试'));
+  registerAsset(s.project, {
+    id: 'av_vo', name: 'vo.wav', path: 'E:\\vo.wav', kind: 'audio',
+    duration: rtFromSeconds(20), width: 0, height: 0, fps: 0, hasAudio: true,
+    tags: [], scenes: [], silences: [], beats: [],
+    transcript: [
+      { id: 'w1', word: '你好', start: rtFromSeconds(0.1), end: rtFromSeconds(0.6) },
+      { id: 'w2', word: '。', start: rtFromSeconds(0.6), end: rtFromSeconds(0.7) },
+      { id: 'w3', word: '世界', start: rtFromSeconds(0.72), end: rtFromSeconds(1.2) },
+      { id: 'w4', word: '收尾', start: rtFromSeconds(9.6), end: rtFromSeconds(11.5) },
+    ],
+  });
+  s.dispatch([
+    { type: 'add_clip', kind: 'video', start: 0, duration: 5, name: 'V' },
+    { type: 'add_clip', kind: 'audio', assetId: 'av_vo', start: 0, duration: 10, name: 'VO' },
+    { type: 'transcript_to_subtitles', assetId: 'av_vo', maxChars: 16 },
+  ]);
+  const aud = auditTimeline(s.project);
+  assert.ok(aud.issues.some((i) => i.code === 'BLACK_TAIL'));
+  const subs = getSubtitleClips(s.project);
+  assert.equal(subs.length, 3);
+  assert.equal(subs[0].text.content, '你好');
+  assert.equal(subs[1].text.content, '世界');
+  assert.ok(rtToSeconds(subs[0].start) + rtToSeconds(subs[0].duration) <= rtToSeconds(subs[1].start) + 0.001);
+  assert.ok(rtToSeconds(subs[2].start) + rtToSeconds(subs[2].duration) <= 10.001, 'Final subtitle must clamp to host clip end');
+});

@@ -150,6 +150,24 @@ export function auditTimeline(project: CutroomProject): AuditReport {
     }
   }
 
+  // Detect audio-only tail where audio runs past the last visible video/image clip (causes black screen export)
+  const activeVisual = project.clips.filter((c) => !c.disabled && !trackMap.get(c.trackId)?.hidden && (c.kind === 'video' || c.kind === 'image' || c.kind === 'compound'));
+  const activeAudio = project.clips.filter((c) => !c.disabled && !c.audio.muted && !trackMap.get(c.trackId)?.muted && (c.kind === 'audio' || c.kind === 'video'));
+  if (activeVisual.length > 0 && activeAudio.length > 0) {
+    const maxVisEnd = Math.max(...activeVisual.map((c) => rtToSeconds(clipEnd(c))));
+    const maxAudEnd = Math.max(...activeAudio.map((c) => rtToSeconds(clipEnd(c))));
+    if (maxAudEnd > maxVisEnd + 1.0) {
+      issues.push({
+        code: 'BLACK_TAIL',
+        severity: 'warning',
+        message: `Audio extends past the last visual clip (${maxVisEnd.toFixed(1)}s–${maxAudEnd.toFixed(1)}s will render as black screen).`,
+        targetIds: activeAudio.filter((c) => rtToSeconds(clipEnd(c)) > maxVisEnd + 0.5).map((c) => c.id),
+        timeSeconds: maxVisEnd,
+        hint: 'Trim/align the trailing audio clip or extend the final video/image clip.',
+      });
+    }
+  }
+
   // Check BGM ducking under dialogue
   const dialogueClips = project.clips.filter((c) => c.audio.voiceRole === 'dialogue' && !c.audio.muted);
   const bgmClips = project.clips.filter((c) => c.audio.voiceRole === 'bgm' && !c.audio.muted);

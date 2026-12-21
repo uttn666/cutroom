@@ -192,7 +192,7 @@ export async function inspectFrames(
     const r = Math.floor(i / cols);
     layout.push(`${c * cellW}_${r * cellH}`);
   }
-  const fc = `${pads.join(';')};${frameFiles.map((_, i) => `[f${i}]`).join('')}xstack=inputs=${frameFiles.length}:layout=${layout.join('|')}`;
+  const fc = `${pads.join(';')};${frameFiles.map((_, i) => `[f${i}]`).join('')}xstack=inputs=${frameFiles.length}:layout=${layout.join('|')}:fill=black`;
   const res = await runBin(getFfmpegPath(), [
     '-y', '-hide_banner', ...inputs, '-filter_complex', fc, '-frames:v', '1', '-q:v', '3', sheetPath,
   ], { timeoutMs: 30000 });

@@ -1467,6 +1467,11 @@ export function executeCommand(project: CutroomProject, cmd: CutroomCommand): Co
           const txt = w.word.trim();
           if (!txt) continue;
           const prev = groups[groups.length - 1];
+          // Keep standalone punctuation attached to the preceding group instead of emitting blank caption clips
+          if (!txt.replace(/[，。！？、；：,.!?;:\s]+/g, '')) {
+            if (prev) { prev.text += txt; prev.end = we; }
+            continue;
+          }
           const gap = prev ? ws - prev.end : 0;
           const breaksPunct = prev
             ? (/[。！？!?；;]$/.test(prev.text) || (/[，,、]$/.test(prev.text) && prev.text.length >= 6))
@@ -1483,13 +1488,23 @@ export function executeCommand(project: CutroomProject, cmd: CutroomCommand): Co
         }
 
         const createdIds: string[] = [];
-        for (const g of groups) {
+        const cleanGroups = groups
+          .map((g) => ({ ...g, text: g.text.replace(/^[，。；、,.;\s]+|[，。；、,.;\s]+$/g, '') }))
+          .filter((g) => g.text.length > 0);
+        for (let gi = 0; gi < cleanGroups.length; gi++) {
+          const g = cleanGroups[gi]!;
+          const hostStart = hostClip ? rtToSeconds(hostClip.start) : 0;
+          const hostEnd = hostClip ? rtToSeconds(clipEnd(hostClip)) : Infinity;
           const tStart = toTimelineSec(g.start);
           const tEnd = toTimelineSec(g.end);
-          if (hostClip && (tEnd <= rtToSeconds(hostClip.start) || tStart >= rtToSeconds(clipEnd(hostClip)))) continue;
-          const clampedStart = Math.max(0, tStart);
-          const dur = Math.max(0.2, tEnd - clampedStart);
-          const cleanText = g.text.replace(/[，。；、,.;]+$/, '');
+          if (hostClip && (tEnd <= hostStart || tStart >= hostEnd)) continue;
+          const clampedStart = Math.max(hostStart, tStart);
+          const clampedEnd = Math.min(hostEnd, tEnd);
+          if (clampedEnd - clampedStart < 0.08) continue;
+          const nextStart = gi + 1 < cleanGroups.length ? Math.max(clampedStart + 0.08, toTimelineSec(cleanGroups[gi + 1]!.start)) : hostEnd;
+          const rawDur = Math.min(nextStart - clampedStart, hostEnd - clampedStart, Math.max(0.2, clampedEnd - clampedStart));
+          const dur = Math.max(0.08, rawDur);
+          const cleanText = g.text;
           const clip: Clip = {
             id: makeId('clip'),
             trackId,
