@@ -18,7 +18,7 @@ const backend = new CutroomBackend({
 
 const server = new McpServer({
   name: 'cutroom',
-  version: '0.1.0',
+  version: '0.5.0',
 });
 
 function jsonText(data: unknown) {

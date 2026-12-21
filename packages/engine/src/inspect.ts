@@ -134,6 +134,7 @@ export async function inspectFrames(
           height: compH,
           fps: Math.min(24, project.settings.fps),
           crf: 26,
+          preset: 'ultrafast',
           burnSubtitles: true,
           rangeStart: Math.max(0, t),
           rangeEnd: Math.max(0.15, t + 0.15),

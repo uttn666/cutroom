@@ -21,6 +21,7 @@ import { escapeFfmpegFilterPath, getFfmpegPath, runBin } from './ffmpeg.js';
 export interface ExportOptions {
   outputPath: string;
   codec?: 'h264' | 'hevc' | 'av1';
+  preset?: 'ultrafast' | 'superfast' | 'veryfast' | 'fast' | 'medium';
   width?: number;
   height?: number;
   fps?: number;
@@ -95,21 +96,33 @@ function buildAtempoChain(speed: number): string[] {
   return parts;
 }
 
-function buildVolumeExpression(clip: Clip): string {
+function buildVolumeExpression(clip: Clip, localOffset: number = 0): string {
   const kfs = clip.keyframes['audio.volume'];
   if (!kfs || kfs.length === 0) return String(Math.max(0, clip.audio.volume).toFixed(4));
   const sorted = [...kfs].sort((a, b) => a.time.value - b.time.value);
-  // Piecewise linear expression in clip-local seconds `t`
-  const pts = sorted.map((k) => ({ t: rtToSeconds(k.time), v: Math.max(0, k.value) }));
+  // Deduplicate identical timestamps (keep last value at that timestamp) so segments are never degenerate
+  const pts: Array<{ t: number; v: number }> = [];
+  for (const k of sorted) {
+    const t = rtToSeconds(k.time);
+    const v = Math.max(0, k.value);
+    const prev = pts[pts.length - 1];
+    if (prev && Math.abs(t - prev.t) < 0.001) {
+      prev.v = v;
+    } else {
+      pts.push({ t, v });
+    }
+  }
+  if (pts.length === 1) return pts[0]!.v.toFixed(4);
+  const tVar = localOffset > 0.001 ? `(t+${localOffset.toFixed(4)})` : 't';
   let expr = pts[pts.length - 1]!.v.toFixed(4);
   for (let i = pts.length - 2; i >= 0; i--) {
     const a = pts[i]!;
     const b = pts[i + 1]!;
-    const dt = Math.max(0.0001, b.t - a.t);
-    const seg = `(${a.v.toFixed(4)}+(${(b.v - a.v).toFixed(4)})*(t-${a.t.toFixed(4)})/${dt.toFixed(4)})`;
-    expr = `if(lt(t,${b.t.toFixed(4)}),${seg},${expr})`;
+    const dt = Math.max(0.001, b.t - a.t);
+    const seg = `(${a.v.toFixed(4)}+(${(b.v - a.v).toFixed(4)})*(${tVar}-${a.t.toFixed(4)})/${dt.toFixed(4)})`;
+    expr = `if(lt(${tVar},${b.t.toFixed(4)}),${seg},${expr})`;
   }
-  expr = `if(lt(t,${pts[0]!.t.toFixed(4)}),${pts[0]!.v.toFixed(4)},${expr})`;
+  expr = `if(lt(${tVar},${pts[0]!.t.toFixed(4)}),${pts[0]!.v.toFixed(4)},${expr})`;
   return expr;
 }
 
@@ -278,7 +291,10 @@ function buildColorFilterChain(c: ColorAdjust): string[] {
   if (c.grain && c.grain > 0) {
     f.push(`noise=alls=${Math.round(c.grain * 24)}:allf=t`);
   }
-  if (c.vignette > 0) f.push(`vignette=angle=${(Math.PI / 5 + c.vignette * 0.5).toFixed(3)}`);
+  if (c.vignette > 0) {
+    const angle = Math.max(0.02, Math.min(Math.PI / 2, c.vignette * Math.PI * 0.45));
+    f.push(`vignette=angle=${angle.toFixed(3)}`);
+  }
   return f;
 }
 
@@ -286,7 +302,7 @@ function escapeDrawtext(text: string): string {
   return text.replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/:/g, '\\:').replace(/%/g, '\\%');
 }
 
-function buildOverlayMotionExpr(clip: Clip, width: number, height: number, clipStart: number, clipDur: number): { ox: string; oy: string; needsFrameEval: boolean } {
+function buildOverlayMotionExpr(clip: Clip, width: number, height: number, clipStart: number, clipDur: number, clipLocalOffset: number = 0): { ox: string; oy: string; needsFrameEval: boolean } {
   let ox = `(${width}-w)/2+(${(clip.transform.x * width).toFixed(2)})`;
   let oy = `(${height}-h)/2+(${(clip.transform.y * height).toFixed(2)})`;
   let needsFrameEval = false;
@@ -295,8 +311,10 @@ function buildOverlayMotionExpr(clip: Clip, width: number, height: number, clipS
 
   const inD = Math.max(0.05, a.inDuration || 0.4);
   const outD = Math.max(0.05, a.outDuration || 0.4);
-  const t0 = Math.max(0, clipStart);
+  // Real clip timeline start relative to rangeStart (may be negative when rangeStart > clip.start)
+  const t0 = clipStart;
   const tEnd = t0 + clipDur;
+  void clipLocalOffset;
 
   if (a.in === 'slide-left') {
     ox += `+if(lt(t,${(t0 + inD).toFixed(3)}),pow(1-clip((t-${t0.toFixed(3)})/${inD.toFixed(3)},0,1),3)*${(width * 0.28).toFixed(1)},0)`;
@@ -351,9 +369,11 @@ function buildAudioFxChain(fx?: Clip['audio']['audioFx']): string[] {
   }
 }
 
-function buildVideoFiltersForClip(clip: Clip, outW: number, outH: number, fps: number, isImage: boolean, skipSpeed: boolean = false): string[] {
+function buildVideoFiltersForClip(clip: Clip, outW: number, outH: number, fps: number, isImage: boolean, skipSpeed: boolean = false, clipLocalOffset: number = 0): string[] {
   const f: string[] = [];
   const durSec = Math.max(0.05, rtToSeconds(clip.duration));
+  const tExpr = clipLocalOffset > 0.001 ? `(t+${clipLocalOffset.toFixed(4)})` : 't';
+  const capTExpr = clipLocalOffset > 0.001 ? `(T+${clipLocalOffset.toFixed(4)})` : 'T';
 
   if (isImage || clip.freezeFrame) {
     f.push(`fps=${fps}`);
@@ -414,28 +434,38 @@ function buildVideoFiltersForClip(clip: Clip, outW: number, outH: number, fps: n
   }
   if (clip.animation?.in === 'fade' || clip.animation?.in === 'pop') {
     const d = Math.min(durSec / 2, Math.max(0.05, clip.animation.inDuration || 0.4));
-    f.push(`format=rgba,fade=t=in:st=0:d=${d.toFixed(3)}:alpha=1`);
+    if (clipLocalOffset <= 0.001) {
+      f.push(`format=rgba,fade=t=in:st=0:d=${d.toFixed(3)}:alpha=1`);
+    } else if (clipLocalOffset < d) {
+      // Mid-fade sub-range (e.g. inspect_frames): preserve true phase instead of resetting alpha to 0
+      f.push(`format=rgba,geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='alpha(X,Y)*clip(${capTExpr}/${d.toFixed(3)},0,1)'`);
+    }
   }
   if (clip.animation?.out === 'fade') {
     const d = Math.min(durSec / 2, Math.max(0.05, clip.animation.outDuration || 0.4));
-    f.push(`format=rgba,fade=t=out:st=${Math.max(0, durSec - d).toFixed(3)}:d=${d.toFixed(3)}:alpha=1`);
+    const st = Math.max(0, durSec - d);
+    if (clipLocalOffset <= 0.001) {
+      f.push(`format=rgba,fade=t=out:st=${st.toFixed(3)}:d=${d.toFixed(3)}:alpha=1`);
+    } else if (clipLocalOffset + 0.001 > st) {
+      f.push(`format=rgba,geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='alpha(X,Y)*clip((${durSec.toFixed(3)}-${capTExpr})/${d.toFixed(3)},0,1)'`);
+    }
   }
   // Dynamic scale animations (pop / zoom-in / zoom-out / pulse)
   const scaleTerms: string[] = [];
   if (clip.animation?.in === 'pop') {
     const d = Math.min(durSec / 2, Math.max(0.05, clip.animation.inDuration || 0.4));
-    scaleTerms.push(`if(lt(t,${d.toFixed(3)}),0.65+0.35*(1-pow(1-t/${d.toFixed(3)},3)),1)`);
+    scaleTerms.push(`if(lt(${tExpr},${d.toFixed(3)}),0.65+0.35*(1-pow(1-${tExpr}/${d.toFixed(3)},3)),1)`);
   } else if (clip.animation?.in === 'zoom-in') {
     const d = Math.min(durSec / 2, Math.max(0.05, clip.animation.inDuration || 0.4));
-    scaleTerms.push(`if(lt(t,${d.toFixed(3)}),0.8+0.2*(1-pow(1-t/${d.toFixed(3)},3)),1)`);
+    scaleTerms.push(`if(lt(${tExpr},${d.toFixed(3)}),0.8+0.2*(1-pow(1-${tExpr}/${d.toFixed(3)},3)),1)`);
   }
   if (clip.animation?.out === 'zoom-out') {
     const d = Math.min(durSec / 2, Math.max(0.05, clip.animation.outDuration || 0.4));
     const st = Math.max(0, durSec - d);
-    scaleTerms.push(`if(gt(t,${st.toFixed(3)}),0.8+0.2*(1-pow(1-clip((${durSec.toFixed(3)}-t)/${d.toFixed(3)},0,1),3)),1)`);
+    scaleTerms.push(`if(gt(${tExpr},${st.toFixed(3)}),0.8+0.2*(1-pow(1-clip((${durSec.toFixed(3)}-${tExpr})/${d.toFixed(3)},0,1),3)),1)`);
   }
   if (clip.animation?.combo === 'pulse') {
-    scaleTerms.push(`(1+0.04*sin(t*6.283))`);
+    scaleTerms.push(`(1+0.04*sin(${tExpr}*6.283))`);
   }
   if (scaleTerms.length > 0) {
     const mul = scaleTerms.join('*');
@@ -444,16 +474,16 @@ function buildVideoFiltersForClip(clip: Clip, outW: number, outH: number, fps: n
   if (clip.transitionIn && clip.transitionIn.type !== 'none') {
     const d = Math.min(durSec / 2, Math.max(0.05, rtToSeconds(clip.transitionIn.duration)));
     if (clip.transitionIn.type === 'wipe-left') {
-      f.push(`format=rgba,geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='if(lt(X/W,clip(T/${d.toFixed(3)},0,1)),alpha(X,Y),0)'`);
-    } else if (clip.transitionIn.type !== 'slide-left') {
+      f.push(`format=rgba,geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='if(lt(X/W,clip(${capTExpr}/${d.toFixed(3)},0,1)),alpha(X,Y),0)'`);
+    } else if (clip.transitionIn.type !== 'slide-left' && clipLocalOffset < d) {
       f.push(`fade=t=in:st=0:d=${d.toFixed(3)}${clip.transitionIn.type === 'fade-white' ? ':c=white' : ''}`);
     }
   }
   if (clip.transitionOut && clip.transitionOut.type !== 'none') {
     const d = Math.min(durSec / 2, Math.max(0.05, rtToSeconds(clip.transitionOut.duration)));
     if (clip.transitionOut.type === 'wipe-left') {
-      f.push(`format=rgba,geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='if(lt(X/W,clip((${durSec.toFixed(3)}-T)/${d.toFixed(3)},0,1)),alpha(X,Y),0)'`);
-    } else if (clip.transitionOut.type !== 'slide-left') {
+      f.push(`format=rgba,geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='if(lt(X/W,clip((${durSec.toFixed(3)}-${capTExpr})/${d.toFixed(3)},0,1)),alpha(X,Y),0)'`);
+    } else if (clip.transitionOut.type !== 'slide-left' && clipLocalOffset <= 0.001) {
       f.push(`fade=t=out:st=${Math.max(0, durSec - d).toFixed(3)}:d=${d.toFixed(3)}${clip.transitionOut.type === 'fade-white' ? ':c=white' : ''}`);
     }
   }
@@ -560,14 +590,17 @@ export async function exportProject(project: CutroomProject, options: ExportOpti
     const asset = assetMap.get(clip.assetId!)!;
     const isImage = asset.kind === 'image';
     const srcIn = rtToSeconds(clip.sourceIn);
-    const curveSegs = !isImage && !clip.freezeFrame ? buildSpeedCurveSegments(clip.speedCurve, clipDur, clip.speed) : [];
+    const clipLocalOffset = Math.max(0, -clipStart);
+    const visDur = Math.max(0.05, enableEnd - enableStart);
+    const seekSrc = srcIn + clipLocalOffset * clip.speed;
+    const curveSegs = !isImage && !clip.freezeFrame && clipLocalOffset <= 0.001 ? buildSpeedCurveSegments(clip.speedCurve, clipDur, clip.speed) : [];
 
     if (isImage) {
-      args.push('-loop', '1', '-t', clipDur.toFixed(3), '-i', asset.path);
+      args.push('-loop', '1', '-t', visDur.toFixed(3), '-i', asset.path);
     } else if (clip.freezeFrame) {
       args.push('-ss', srcIn.toFixed(3), '-i', asset.path);
     } else {
-      args.push('-ss', srcIn.toFixed(3), '-t', (clipDur * clip.speed + 0.1).toFixed(3), '-i', asset.path);
+      args.push('-ss', seekSrc.toFixed(3), '-t', (visDur * clip.speed + 0.1).toFixed(3), '-i', asset.path);
     }
     const idx = inputIdx++;
     let curLabel = `v${i}`;
@@ -582,12 +615,12 @@ export async function exportProject(project: CutroomProject, options: ExportOpti
         fc.push(`[vsp${i}_${k}]trim=start=${sg.srcStart.toFixed(3)}:end=${sg.srcEnd.toFixed(3)},setpts=${(1 / sg.speed).toFixed(6)}*(PTS-STARTPTS),fps=${fps}[${sl}]`);
         segLabels.push(`[${sl}]`);
       }
-      const postFilters = buildVideoFiltersForClip(clip, width, height, fps, false, true);
+      const postFilters = buildVideoFiltersForClip(clip, width, height, fps, false, true, clipLocalOffset);
       fc.push(`${segLabels.join('')}concat=n=${curveSegs.length}:v=1:a=0${postFilters.length ? `,${postFilters.join(',')}` : ''}[${curLabel}]`);
     } else {
-      const vFilters = buildVideoFiltersForClip(clip, width, height, fps, isImage);
+      const vFilters = buildVideoFiltersForClip(clip, width, height, fps, isImage, false, clipLocalOffset);
       if (clip.freezeFrame) {
-        vFilters.push(`trim=end_frame=1`, `tpad=stop_mode=clone:stop_duration=${clipDur.toFixed(3)}`);
+        vFilters.push(`trim=end_frame=1`, `tpad=stop_mode=clone:stop_duration=${visDur.toFixed(3)}`);
       }
       fc.push(`[${idx}:v]${vFilters.join(',')}[${curLabel}]`);
     }
@@ -658,7 +691,7 @@ export async function exportProject(project: CutroomProject, options: ExportOpti
     const shiftedLabel = `vs${i}`;
     fc.push(`[${curLabel}]setpts=PTS+${offsetSec.toFixed(3)}/TB[${shiftedLabel}]`);
 
-    const motion = buildOverlayMotionExpr(clip, width, height, clipStart, clipDur);
+    const motion = buildOverlayMotionExpr(clip, width, height, clipStart, clipDur, clipLocalOffset);
     const nextLabel = `comp${i}`;
     const blendMode = clip.transform.blendEnabled !== false ? clip.transform.blendMode : 'normal';
     const ffBlend = blendMode !== 'normal'
@@ -709,7 +742,7 @@ export async function exportProject(project: CutroomProject, options: ExportOpti
     fc.push(`[${lastVideoLabel}]format=yuv420p[vout]`);
   }
 
-  // Audio mix
+  // Audio mix (normalize sample rate/layout and apply apad ONCE after amix to avoid FFmpeg 9.1 adelay+amix truncation)
   const audioLabels: string[] = [];
   for (let i = 0; i < audioClips.length; i++) {
     const clip = audioClips[i]!;
@@ -717,10 +750,12 @@ export async function exportProject(project: CutroomProject, options: ExportOpti
     const srcIn = rtToSeconds(clip.sourceIn);
     const clipStart = rtToSeconds(clip.start) - rangeStart;
     const clipDur = rtToSeconds(clip.duration);
-    args.push('-ss', srcIn.toFixed(3), '-t', (clipDur * clip.speed + 0.1).toFixed(3), '-i', asset.path);
+    const clipLocalOffset = Math.max(0, -clipStart);
+    const effDur = Math.max(0.05, Math.min(totalDur, clipStart + clipDur) - Math.max(0, clipStart));
+    args.push('-ss', (srcIn + clipLocalOffset * clip.speed).toFixed(3), '-t', (effDur * clip.speed + 0.1).toFixed(3), '-i', asset.path);
     const idx = inputIdx++;
-    const aCurveSegs = clip.audio.preservePitch ? buildSpeedCurveSegments(clip.speedCurve, clipDur, clip.speed) : [];
-    const af: string[] = [];
+    const aCurveSegs = clip.audio.preservePitch && clipLocalOffset <= 0.001 ? buildSpeedCurveSegments(clip.speedCurve, clipDur, clip.speed) : [];
+    const af: string[] = [`atrim=0:${effDur.toFixed(3)}`, 'asetpts=PTS-STARTPTS'];
     if (aCurveSegs.length === 0) {
       if (clip.reverse) af.push('areverse');
       if (clip.audio.preservePitch && Math.abs(clip.speed - 1) > 0.001) {
@@ -736,20 +771,23 @@ export async function exportProject(project: CutroomProject, options: ExportOpti
       const target = clip.audio.targetLufs ?? -16;
       af.push(`loudnorm=I=${target}:TP=-1.5:LRA=11`);
     }
-    const volExpr = buildVolumeExpression(clip);
+    const volExpr = buildVolumeExpression(clip, clipLocalOffset);
     af.push(`volume='${volExpr}':eval=frame`);
     const fadeIn = rtToSeconds(clip.audio.fadeIn);
     const fadeOut = rtToSeconds(clip.audio.fadeOut);
-    if (fadeIn > 0.01) af.push(`afade=t=in:st=0:d=${fadeIn.toFixed(3)}`);
-    if (fadeOut > 0.01) af.push(`afade=t=out:st=${Math.max(0, clipDur - fadeOut).toFixed(3)}:d=${fadeOut.toFixed(3)}`);
+    if (fadeIn > 0.01 && clipLocalOffset <= 0.001) af.push(`afade=t=in:st=0:d=${fadeIn.toFixed(3)}`);
+    if (fadeOut > 0.01 && clipLocalOffset + effDur > clipDur - fadeOut) {
+      const outStart = Math.max(0, clipDur - fadeOut - clipLocalOffset);
+      af.push(`afade=t=out:st=${outStart.toFixed(3)}:d=${fadeOut.toFixed(3)}`);
+    }
     if (Math.abs(clip.audio.pan) > 0.01) {
       const left = Math.min(1, 1 - clip.audio.pan);
       const right = Math.min(1, 1 + clip.audio.pan);
       af.push(`pan=stereo|c0=${left.toFixed(2)}*c0|c1=${right.toFixed(2)}*c1`);
     }
     const delayMs = Math.max(0, Math.round(clipStart * 1000));
-    if (delayMs > 0) af.push(`adelay=${delayMs}|${delayMs}`);
-    af.push(`apad=whole_dur=${totalDur.toFixed(3)}`);
+    if (delayMs > 0) af.push(`adelay=${delayMs}:all=1`);
+    af.push('aresample=48000', 'aformat=channel_layouts=stereo');
     const lbl = `a${i}`;
     if (aCurveSegs.length > 0) {
       const splitOuts = aCurveSegs.map((_, k) => `[asp${i}_${k}]`).join('');
@@ -772,10 +810,10 @@ export async function exportProject(project: CutroomProject, options: ExportOpti
 
   let hasAudioOut = false;
   if (audioLabels.length === 1) {
-    fc.push(`${audioLabels[0]}atrim=0:${totalDur.toFixed(3)},asetpts=PTS-STARTPTS[aout]`);
+    fc.push(`${audioLabels[0]}apad=whole_dur=${totalDur.toFixed(3)},atrim=0:${totalDur.toFixed(3)},asetpts=PTS-STARTPTS[aout]`);
     hasAudioOut = true;
   } else if (audioLabels.length > 1) {
-    fc.push(`${audioLabels.join('')}amix=inputs=${audioLabels.length}:duration=longest:normalize=0,atrim=0:${totalDur.toFixed(3)},asetpts=PTS-STARTPTS[aout]`);
+    fc.push(`${audioLabels.join('')}amix=inputs=${audioLabels.length}:duration=longest:normalize=0,apad=whole_dur=${totalDur.toFixed(3)},atrim=0:${totalDur.toFixed(3)},asetpts=PTS-STARTPTS[aout]`);
     hasAudioOut = true;
   } else if (!options.audioOnly) {
     // Silent track ensures broad player compatibility
@@ -788,9 +826,9 @@ export async function exportProject(project: CutroomProject, options: ExportOpti
   args.push('-filter_complex', fc.join(';'));
   if (!options.audioOnly) {
     args.push('-map', '[vout]');
-    if (codec === 'hevc') args.push('-c:v', 'libx265', '-crf', String(crf), '-preset', 'medium');
+    if (codec === 'hevc') args.push('-c:v', 'libx265', '-crf', String(crf), '-preset', options.preset ?? 'medium');
     else if (codec === 'av1') args.push('-c:v', 'libaom-av1', '-crf', String(crf), '-cpu-used', '6');
-    else args.push('-c:v', 'libx264', '-crf', String(crf), '-preset', 'medium', '-movflags', '+faststart');
+    else args.push('-c:v', 'libx264', '-crf', String(crf), '-preset', options.preset ?? 'medium', '-movflags', '+faststart');
   }
   if (hasAudioOut) {
     args.push('-map', '[aout]');

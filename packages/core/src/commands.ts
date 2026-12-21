@@ -177,7 +177,7 @@ export const COMMAND_SCHEMAS: CommandDescriptor[] = [
   {
     type: 'set_mask',
     category: 'mask',
-    summary: 'Configure clip mask (linear/mirror/rect/circle/star/heart/bezier/text, feather, invert, roundness).',
+    summary: 'Configure clip mask (linear/mirror/rect/circle/star/heart/bezier/text, feather, invert, roundness). width/height are normalized independently per axis (for a true circle on 16:9, set height = width * 16/9).',
     params: { clipId: 'string', mask: 'Partial<MaskConfig>' },
     example: { type: 'set_mask', clipId: 'clip_abc', mask: { enabled: true, shape: 'circle', x: 0.5, y: 0.5, width: 0.5, height: 0.5, feather: 0.08 } },
   },
@@ -1272,7 +1272,18 @@ export function executeCommand(project: CutroomProject, cmd: CutroomCommand): Co
               { id: makeId('kf'), time: rtFromSeconds(eUp, rate), value: normalVol, easing: 'ease-in-out' },
             );
           }
-          bgm.keyframes['audio.volume'] = kfs.sort((a, b) => a.time.value - b.time.value);
+          const sortedKfs = kfs.sort((a, b) => a.time.value - b.time.value);
+          // Collapse duplicate timestamps (keep latest target value at identical times)
+          const deduped: Keyframe[] = [];
+          for (const kf of sortedKfs) {
+            const prev = deduped[deduped.length - 1];
+            if (prev && Math.abs(prev.time.value - kf.time.value) < 90) {
+              prev.value = kf.value;
+            } else {
+              deduped.push(kf);
+            }
+          }
+          bgm.keyframes['audio.volume'] = deduped;
           affected.push(bgm.id);
         }
         return { type: cmd.type, ok: true, message: `Ducked ${affected.length} BGM clip(s) under ${merged.length} dialogue region(s).`, affectedIds: affected };

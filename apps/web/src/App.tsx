@@ -138,6 +138,7 @@ export function App() {
   const [showExport, setShowExport] = useState(false);
   const [showSessionModal, setShowSessionModal] = useState(false);
   const [exportBusy, setExportBusy] = useState(false);
+  const [lastExportResult, setLastExportResult] = useState<{ outputPath: string; srtPath?: string; bytes: number; durationSeconds: number } | null>(null);
   const [exportOpts, setExportOpts] = useState({
     codec: 'h264' as 'h264' | 'hevc' | 'av1',
     width: 1920,
@@ -261,7 +262,22 @@ export function App() {
     window.addEventListener('mouseup', onUp);
   };
 
-  // Playback loop
+  const lastSyncRef = useRef(0);
+  // Prune dangling selectedClipIds whenever clips change (e.g. after undo/redo or Agent edits)
+  useEffect(() => {
+    if (!project) return;
+    const liveIds = new Set(project.clips.map((c) => c.id));
+    setSelectedClipIds((prev) => {
+      const next = prev.filter((id) => liveIds.has(id));
+      if (next.length !== prev.length) {
+        postViewState({ selectedClipIds: next });
+        return next;
+      }
+      return prev;
+    });
+  }, [project]);
+
+  // Playback loop (throttles viewState sync so MCP editor_context follows human playback)
   useEffect(() => {
     if (!playing || !project || screen !== 'editor') return;
     const total = Math.max(0.1, rtToSeconds(projectDuration(project)));
@@ -271,14 +287,33 @@ export function App() {
       lastFrameTimeRef.current = now;
       setPlayhead((p) => {
         const next = p + dt;
-        if (next >= total) { setPlaying(false); return total; }
+        if (next >= total) {
+          setPlaying(false);
+          postViewState({ playheadSeconds: Number(total.toFixed(3)) });
+          return total;
+        }
+        if (now - lastSyncRef.current > 250) {
+          lastSyncRef.current = now;
+          postViewState({ playheadSeconds: Number(next.toFixed(3)) });
+        }
         return next;
       });
       playRafRef.current = requestAnimationFrame(tick);
     };
     playRafRef.current = requestAnimationFrame(tick);
-    return () => { if (playRafRef.current) cancelAnimationFrame(playRafRef.current); };
+    return () => {
+      if (playRafRef.current) cancelAnimationFrame(playRafRef.current);
+    };
   }, [playing, project, screen]);
+
+  // Sync playhead immediately when playback stops
+  const playheadRef = useRef(playhead);
+  playheadRef.current = playhead;
+  useEffect(() => {
+    if (!playing && screen === 'editor') {
+      postViewState({ playheadSeconds: Number(playheadRef.current.toFixed(3)) });
+    }
+  }, [playing, screen]);
 
   const seek = useCallback((t: number) => {
     const v = Math.max(0, Number(t.toFixed(3)));
@@ -588,11 +623,12 @@ export function App() {
 
   const handleRunExport = async () => {
     setExportBusy(true);
+    setLastExportResult(null);
     try {
       const res = await exportProjectApi(exportOpts);
       if (res.ok && res.result) {
-        showToast(`导出完成：${res.result.outputPath} (${(res.result.bytes / 1024 / 1024).toFixed(2)} MB)`);
-        setShowExport(false);
+        setLastExportResult(res.result);
+        showToast(`导出完成 (${(res.result.bytes / 1024 / 1024).toFixed(2)} MB)`);
       } else showToast(`导出失败：${res.error}`);
     } finally { setExportBusy(false); }
   };
@@ -642,6 +678,7 @@ export function App() {
             className="proj-name"
             defaultValue={project.name}
             key={`${project.id}-${project.name}`}
+            onKeyDown={(e) => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur(); }}
             onBlur={(e) => {
               const v = e.target.value.trim();
               if (v && v !== project.name) runDispatch([{ type: 'rename_project', name: v }], '重命名草稿');
@@ -654,7 +691,7 @@ export function App() {
           <button className={`pill ${audit?.errorCount ? 'err' : audit?.warningCount ? 'warn' : 'ok'}`} onClick={() => setLeftTab('audit')}>
             {audit?.errorCount ? `${audit.errorCount} 错误` : audit?.warningCount ? `${audit.warningCount} 告警` : '质检全绿'}
           </button>
-          <button className="btn primary sm" onClick={() => setShowExport(true)}><IconExport size={13} /> 导出</button>
+          <button className="btn primary sm" onClick={() => { setLastExportResult(null); setShowExport(true); }}><IconExport size={13} /> 导出</button>
         </div>
       </header>
 
@@ -1113,9 +1150,21 @@ export function App() {
               <label className="row" style={{ fontSize: 12 }}><input type="checkbox" checked={exportOpts.exportSrt} onChange={(e) => setExportOpts({ ...exportOpts, exportSrt: e.target.checked })} /> 同时导出 .srt</label>
               <label className="row" style={{ fontSize: 12 }}><input type="checkbox" checked={exportOpts.audioOnly} onChange={(e) => setExportOpts({ ...exportOpts, audioOnly: e.target.checked })} /> 仅导出音频</label>
             </div>
+            {lastExportResult && (
+              <div className="card" style={{ gap: 6, background: '#1e2c2a', borderColor: '#2d5c58' }}>
+                <strong style={{ fontSize: 12, color: 'var(--accent)' }}>导出完成（{(lastExportResult.bytes / 1024 / 1024).toFixed(2)} MB · {lastExportResult.durationSeconds.toFixed(1)}s）</strong>
+                <div className="card-meta" style={{ wordBreak: 'break-all', userSelect: 'text' }}>{lastExportResult.outputPath}</div>
+                <div className="row" style={{ gap: 6 }}>
+                  <button className="btn sm" onClick={() => { navigator.clipboard.writeText(lastExportResult.outputPath); showToast('已复制成片路径'); }}>复制路径</button>
+                  {lastExportResult.srtPath && (
+                    <button className="btn sm" onClick={() => { navigator.clipboard.writeText(lastExportResult.srtPath!); showToast('已复制 SRT 路径'); }}>复制 SRT 路径</button>
+                  )}
+                </div>
+              </div>
+            )}
             <div className="row" style={{ justifyContent: 'flex-end' }}>
-              <button className="btn" onClick={() => setShowExport(false)}>取消</button>
-              <button className="btn primary" disabled={exportBusy} onClick={handleRunExport}>{exportBusy ? '渲染中…' : '开始导出'}</button>
+              <button className="btn" onClick={() => setShowExport(false)}>{lastExportResult ? '完成' : '取消'}</button>
+              <button className="btn primary" disabled={exportBusy} onClick={handleRunExport}>{exportBusy ? '渲染中…' : lastExportResult ? '重新导出' : '开始导出'}</button>
             </div>
           </div>
         </div>

@@ -228,8 +228,11 @@ async function handleAutomationMethod(method: string, params: Record<string, unk
         Number(params.endSeconds ?? 60),
         params.detail === 'full' ? 'full' : 'coarse',
       );
-    case 'editor_context':
+    case 'editor_context': {
+      const liveIds = new Set(session.project.clips.map((c) => c.id));
+      viewState.selectedClipIds = viewState.selectedClipIds.filter((id) => liveIds.has(id));
       return getEditorContext(session.project, viewState);
+    }
     case 'search_media_and_transcript':
       return searchMediaAndTranscript(
         session.project,
@@ -715,6 +718,8 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (pathname === '/api/state' && req.method === 'GET') {
+      const liveIds = new Set(session.project.clips.map((c) => c.id));
+      viewState.selectedClipIds = viewState.selectedClipIds.filter((id) => liveIds.has(id));
       sendJson(res, 200, {
         project: session.project,
         projectPath,
@@ -968,7 +973,10 @@ const server = http.createServer(async (req, res) => {
     if (pathname === '/api/view-state' && req.method === 'POST') {
       const body = await readJson<Partial<typeof viewState>>(req);
       if (typeof body.playheadSeconds === 'number') viewState.playheadSeconds = body.playheadSeconds;
-      if (Array.isArray(body.selectedClipIds)) viewState.selectedClipIds = body.selectedClipIds;
+      if (Array.isArray(body.selectedClipIds)) {
+        const liveIds = new Set(session.project.clips.map((c) => c.id));
+        viewState.selectedClipIds = body.selectedClipIds.filter((id) => liveIds.has(id));
+      }
       if (typeof body.humanInteracting === 'boolean') viewState.humanInteracting = body.humanInteracting;
       sendJson(res, 200, { ok: true });
       return;
