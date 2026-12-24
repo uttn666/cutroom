@@ -30,7 +30,7 @@ export interface StudioState {
   history: HistorySummary;
   audit: AuditReport;
   missingAssetIds?: string[];
-  automation?: { host: string; port: number; mode: 'window' | 'headless' };
+  automation?: { host: string; port: number; mode: 'window' | 'headless'; mcpServerPath?: string };
 }
 
 export interface DraftFolder {

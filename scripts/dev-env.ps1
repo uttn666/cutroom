@@ -1,5 +1,5 @@
-﻿# Cutroom 开发环境脚本：把所有临时目录与下载缓存定向到 E:\Cutroom，不占 C 盘
-# 用法：. E:\Cutroom\scripts\dev-env.ps1
+﻿# Cutroom 开发环境脚本：把所有临时目录与下载缓存定向到当前仓库目录，不占系统 C 盘
+# 用法：. .\scripts\dev-env.ps1
 
 $root = Split-Path -Parent $PSScriptRoot
 $cache = Join-Path $root ".cache"

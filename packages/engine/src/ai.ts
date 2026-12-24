@@ -206,10 +206,10 @@ export async function getAiStatus(): Promise<AiStatus> {
       targetDir: path.join(modelsDir, 'asr'),
       status: asrReady ? 'ready' : packages.faster_whisper ? 'missing_model' : 'missing_pkg',
       detail: asrReady
-        ? `已就绪：${readyNames}（E 盘离线 CPU）`
+        ? `已就绪：${readyNames}（本地离线 CPU）`
         : packages.faster_whisper
           ? '已装 faster-whisper，缺少模型权重'
-          : '需安装 sherpa-onnx 或 faster-whisper（定向至 E:）',
+          : '需安装 sherpa-onnx 或 faster-whisper（见 AI-SETUP.md）',
     },
     {
       id: 'isnet-anime',
@@ -220,7 +220,7 @@ export async function getAiStatus(): Promise<AiStatus> {
       status: mattingReady ? 'ready' : packages.onnxruntime && packages.cv2 ? 'missing_model' : 'missing_pkg',
       detail: mattingReady
         ? `已就绪：${path.basename(mattingModel!)}（onnxruntime CPU）`
-        : '一键下载 ~176 MB 至 E:\\Cutroom\\models\\matting\\（零写 C 盘）',
+        : `一键下载 ~176 MB 至 ${path.join(modelsDir, 'matting')}（零写系统盘）`,
     },
     {
       id: 'sam2',
@@ -239,8 +239,8 @@ export async function getAiStatus(): Promise<AiStatus> {
       targetDir: path.join(modelsDir, 'deepfilternet'),
       status: dfReady ? 'ready' : fs.existsSync(svVenvPy) ? 'missing_model' : 'missing_pkg',
       detail: dfReady
-        ? '已就绪：deepfilter-stream ONNX（E 盘离线 CPU）'
-        : '放置 DeepFilterNet3 ONNX 至 E:\\Cutroom\\models\\deepfilternet\\',
+        ? '已就绪：deepfilter-stream ONNX（本地离线 CPU）'
+        : `放置 DeepFilterNet3 ONNX 至 ${path.join(modelsDir, 'deepfilternet')}`,
     },
     {
       id: 'demucs',
@@ -251,7 +251,7 @@ export async function getAiStatus(): Promise<AiStatus> {
       status: sepReady ? 'ready' : packages.onnxruntime ? 'missing_model' : 'missing_pkg',
       detail: sepReady
         ? `已就绪：${path.basename(sepModel!)}（onnxruntime CPU）`
-        : '放置 Kim_Vocal_2.onnx 至 E:\\Cutroom\\models\\separate\\',
+        : `放置 Kim_Vocal_2.onnx 至 ${path.join(modelsDir, 'separate')}`,
     },
     {
       id: 'practical-rife',
@@ -262,7 +262,7 @@ export async function getAiStatus(): Promise<AiStatus> {
       status: rife ? 'ready' : 'missing_model',
       detail: rife
         ? `已就绪：rife-ncnn-vulkan (${path.basename(rife.modelDir)}，Vulkan GPU)`
-        : '放置 rife-ncnn-vulkan.exe 与 rife-v4.6 至 E:\\Cutroom\\models\\rife\\',
+        : `放置 rife-ncnn-vulkan.exe 与 rife-v4.6 至 ${path.join(modelsDir, 'rife')}`,
     },
   ];
 
@@ -462,7 +462,7 @@ export async function cutoutMediaWithSidecar(
   const t0 = Date.now();
   const modelPath = findMattingModel();
   if (!modelPath) {
-    return { ok: false, outputPath: '', modelUsed: '', elapsedMs: 0, error: '尚未下载抠像模型（isnet-anime.onnx）至 E:\\Cutroom\\models\\matting\\' };
+    return { ok: false, outputPath: '', modelUsed: '', elapsedMs: 0, error: `尚未下载抠像模型（isnet-anime.onnx）至 ${path.join(getModelsDir(), 'matting')}` };
   }
   if (!fs.existsSync(inputPath)) {
     return { ok: false, outputPath: '', modelUsed: '', elapsedMs: 0, error: `找不到源文件: ${inputPath}` };
@@ -564,7 +564,7 @@ export async function separateAudioWithSidecar(
   const t0 = Date.now();
   const modelPath = findSeparateModel();
   if (!modelPath) {
-    return { ok: false, vocalsPath: '', bgmPath: '', modelUsed: '', elapsedMs: 0, error: '未找到 Kim_Vocal_2.onnx（请放至 E:\\Cutroom\\models\\separate\\）' };
+    return { ok: false, vocalsPath: '', bgmPath: '', modelUsed: '', elapsedMs: 0, error: `未找到 Kim_Vocal_2.onnx（请放至 ${path.join(getModelsDir(), 'separate')}）` };
   }
   if (!fs.existsSync(inputPath)) {
     return { ok: false, vocalsPath: '', bgmPath: '', modelUsed: path.basename(modelPath), elapsedMs: 0, error: `找不到源文件: ${inputPath}` };
@@ -656,7 +656,7 @@ export async function denoiseAudioWithSidecar(
   const t0 = Date.now();
   const modelDir = findDeepFilterDir();
   if (!modelDir) {
-    return { ok: false, outputPath: '', modelUsed: '', elapsedMs: 0, error: '未找到 DeepFilterNet3 模型（请放至 E:\\Cutroom\\models\\deepfilternet\\）' };
+    return { ok: false, outputPath: '', modelUsed: '', elapsedMs: 0, error: `未找到 DeepFilterNet3 模型（请放至 ${path.join(getModelsDir(), 'deepfilternet')}）` };
   }
   const venvPy = getVenvPython();
   if (!fs.existsSync(inputPath)) {
@@ -757,7 +757,7 @@ export async function interpolateVideoWithRife(
   const t0 = Date.now();
   const rife = findRifeBin();
   if (!rife) {
-    return { ok: false, outputPath: '', modelUsed: '', factor: options.factor ?? 2, sourceFrames: 0, outputFrames: 0, outFps: 0, elapsedMs: 0, error: '未找到 rife-ncnn-vulkan.exe（请放至 E:\\Cutroom\\models\\rife\\）' };
+    return { ok: false, outputPath: '', modelUsed: '', factor: options.factor ?? 2, sourceFrames: 0, outputFrames: 0, outFps: 0, elapsedMs: 0, error: `未找到 rife-ncnn-vulkan.exe（请放至 ${path.join(getModelsDir(), 'rife')}）` };
   }
   if (!fs.existsSync(inputPath)) {
     return { ok: false, outputPath: '', modelUsed: path.basename(rife.modelDir), factor: options.factor ?? 2, sourceFrames: 0, outputFrames: 0, outFps: 0, elapsedMs: 0, error: `找不到源文件: ${inputPath}` };

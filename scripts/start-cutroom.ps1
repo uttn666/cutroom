@@ -1,4 +1,4 @@
-﻿# 一键启动 Cutroom Studio（强制所有缓存与临时目录落到 E:\Cutroom，不占 C 盘）
+﻿# 一键启动 Cutroom Studio（强制所有缓存与临时目录落到当前仓库目录，不占系统 C 盘）
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 . (Join-Path $PSScriptRoot "dev-env.ps1")

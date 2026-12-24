@@ -41,7 +41,7 @@ interface HomePageProps {
   projectsDir: string;
   activeDraftId?: string;
   activeProject: CutroomProject | null;
-  automation?: { host: string; port: number; mode: 'window' | 'headless' };
+  automation?: { host: string; port: number; mode: 'window' | 'headless'; mcpServerPath?: string };
   onRefreshDrafts: () => Promise<void>;
   onOpenDraft: (id: string) => Promise<void>;
   onCreatedOrImported: (project: CutroomProject, path: string) => void;
@@ -165,7 +165,7 @@ export function HomePage({
       mcpServers: {
         cutroom: {
           command: 'node',
-          args: ['E:/Cutroom/packages/mcp/dist/server.js'],
+          args: [automation?.mcpServerPath || '<仓库路径>/packages/mcp/dist/server.js'],
         },
       },
     },
@@ -532,7 +532,7 @@ export function HomePage({
                 <span className={`pill ${byok?.enabled ? 'ok' : ''}`}>{byok?.enabled ? '已启用' : '未启用'}</span>
               </div>
               <div className="draft-sub">
-                仅保存在本地 <code>E:\Cutroom\data\byok.json</code>（已 gitignore，API Key 脱敏展示）。支持 OpenAI、Gemini 兼容口、DeepSeek、硅基流动与本地 Ollama。
+                仅保存在本地 <code>data/byok.json</code>（已 gitignore，API Key 脱敏展示）。支持 OpenAI、Gemini 兼容口、DeepSeek、硅基流动与本地 Ollama。
               </div>
               {byok && (
                 <>
@@ -598,7 +598,7 @@ export function HomePage({
                         setByokSaving(true);
                         try {
                           const r = await saveByokConfigApi({ ...byok, apiKey: byokKeyInput || undefined });
-                          if (r.ok) { setByok(r.config); setByokKeyInput(''); onToast('已保存 BYOK 配置至 E:\\Cutroom\\data\\byok.json'); }
+                          if (r.ok) { setByok(r.config); setByokKeyInput(''); onToast('已保存 BYOK 配置至 data/byok.json'); }
                           else onToast(`保存失败：${r.error}`);
                         } finally { setByokSaving(false); }
                       }}

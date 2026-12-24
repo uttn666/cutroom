@@ -66,18 +66,18 @@ test('Transcript commands: subtitle grouping, filler preview, and ripple word-cu
   assert.equal(session.project.clips.filter((c) => c.kind === 'video').length, 1);
 });
 
-test('Local AI sidecar status and offline faster-whisper worker (zero C: writes)', async () => {
+test('Local AI sidecar status and offline faster-whisper worker (repo-local caches)', async () => {
   const env = buildCutroomChildEnv();
+  const rootPrefix = path.resolve(ROOT).toLowerCase() + path.sep;
   for (const k of ['TEMP', 'TMP', 'TMPDIR', 'HF_HOME', 'TORCH_HOME', 'PIP_CACHE_DIR', 'U2NET_HOME', 'XDG_CACHE_HOME', 'NPM_CONFIG_CACHE']) {
-    assert.ok(String(env[k]).toUpperCase().startsWith('E:'), `Expected ${k} on E:, got ${env[k]}`);
+    assert.ok(path.resolve(String(env[k])).toLowerCase().startsWith(rootPrefix), `Expected ${k} inside ${ROOT}, got ${env[k]}`);
   }
   const status = await getAiStatus();
-  assert.equal(status.pythonAvailable, true);
-  assert.ok(status.modelsDir.toUpperCase().startsWith('E:'));
-  assert.equal(status.packages.faster_whisper, true);
+  assert.ok(path.resolve(status.modelsDir).toLowerCase().startsWith(rootPrefix));
   assert.equal(status.packs.length, 6);
 
-  if (status.whisperModels.length === 0) return;
+  // Clean clones without optional local Python/AI models skip live inference cleanly
+  if (!status.pythonAvailable || !status.packages.faster_whisper || status.whisperModels.length === 0) return;
 
   const wav = path.join(FIX_DIR, 'silence_test.wav');
   const g = await runBin(getFfmpegPath(), [

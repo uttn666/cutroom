@@ -43,7 +43,7 @@ def main():
     parser.add_argument("--strength", type=float, default=0.85, help="0..1 denoise strength (maps to atten_lim_db)")
     args = parser.parse_args()
 
-    # Force DeepFilterNet3 asset loading strictly from E:\Cutroom\models\deepfilternet
+    # Force DeepFilterNet3 asset loading strictly from Cutroom's local models/deepfilternet directory
     os.environ["DEEPFILTER_STREAM_MODEL_DIR"] = args.model_dir
     from deepfilter_stream import DeepFilterModel
 

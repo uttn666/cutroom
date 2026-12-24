@@ -292,7 +292,7 @@ server.tool(
 // 17. manage_drafts (multi-draft switcher)
 server.tool(
   'manage_drafts',
-  'List, create, open/switch, or duplicate local .cutroom.json drafts in E:\\Cutroom\\data\\projects\\ (live-switches open Studio UI in window mode).',
+  'List, create, open/switch, or duplicate local .cutroom.json drafts in data/projects/ (live-switches open Studio UI in window mode).',
   {
     action: z.enum(['list', 'create', 'open', 'duplicate']).default('list'),
     draftId: z.string().optional(),
@@ -344,7 +344,7 @@ server.tool(
 // 20. ai_status (local runtime & model pack readiness)
 server.tool(
   'ai_status',
-  'Check local AI runtime readiness (Python, GPU, E:/C: free space, installed packages, cached Whisper/ISNet-Anime models under E:\\Cutroom\\models\\).',
+  'Check local AI runtime readiness (Python, GPU, free disk space, installed packages, cached Whisper/ISNet-Anime models under models/).',
   {},
   async () => {
     try { return jsonText(await backend.invoke('ai_status')); } catch (e) { return errText(e); }
@@ -392,7 +392,7 @@ server.tool(
 // 24. byok_ai (pluggable OpenAI-compatible external model adapter: status / rewrite / vision / tts)
 server.tool(
   'byok_ai',
-  'Call the user-configured BYOK OpenAI-compatible API (OpenAI / Gemini compat / DeepSeek / Ollama; stored locally in E:\\Cutroom\\data\\byok.json, API key masked). Actions: status | rewrite_text | describe_frame | generate_tts.',
+  'Call the user-configured BYOK OpenAI-compatible API (OpenAI / Gemini compat / DeepSeek / Ollama; stored locally in data/byok.json, API key masked). Actions: status | rewrite_text | describe_frame | generate_tts.',
   {
     action: z.enum(['status', 'rewrite_text', 'describe_frame', 'generate_tts']),
     text: z.string().optional(),

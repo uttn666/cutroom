@@ -99,7 +99,7 @@ export function App() {
   const [projectPath, setProjectPath] = useState('');
   const [history, setHistory] = useState<HistorySummary | null>(null);
   const [audit, setAudit] = useState<AuditReport | null>(null);
-  const [automation, setAutomation] = useState<{ host: string; port: number; mode: 'window' | 'headless' } | undefined>();
+  const [automation, setAutomation] = useState<{ host: string; port: number; mode: 'window' | 'headless'; mcpServerPath?: string } | undefined>();
   const [drafts, setDrafts] = useState<DraftSummary[]>([]);
   const [folders, setFolders] = useState<DraftFolder[]>([]);
   const [projectsDir, setProjectsDir] = useState('');
@@ -1055,7 +1055,7 @@ export function App() {
                     </label>
                   </div>
                   {luts.length === 0 ? (
-                    <div className="card-meta">把 .cube 放到 E:\Cutroom\data\luts\ 或点上方「上传」。</div>
+                    <div className="card-meta">把 .cube 放到 <code>data/luts/</code> 或点上方「上传」。</div>
                   ) : (
                     <div className="mask-grid" style={{ gridTemplateColumns: 'repeat(2, 1fr)' }}>
                       {luts.map((l) => (

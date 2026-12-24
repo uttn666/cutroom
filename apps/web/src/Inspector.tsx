@@ -533,7 +533,7 @@ export function Inspector({
                       <span className={`pill ${matReady ? 'ok' : ''}`} style={{ fontSize: 10 }}>{matReady ? '模型就绪' : 'Apache-2.0'}</span>
                     </div>
                     <div className="card-meta" style={{ fontSize: 10.5 }}>
-                      {matReady ? matPack?.detail : '基于 onnxruntime 本地 CPU 运行（ISNet-Anime ~176MB，存往 E:\\Cutroom\\models\\matting\\）。'}
+                      {matReady ? matPack?.detail : '基于 onnxruntime 本地 CPU 运行（ISNet-Anime ~176MB，存往 models/matting/）。'}
                     </div>
                     {!matReady ? (
                       <button
@@ -542,14 +542,14 @@ export function Inspector({
                         disabled={mattingBusy}
                         onClick={async () => {
                           setMattingBusy(true);
-                          onToast('正在下载 isnet-anime.onnx 至 E:\\Cutroom\\models\\matting\\ …');
+                          onToast('正在下载 isnet-anime.onnx 至 models/matting/ …');
                           try {
                             const r = await downloadMattingModelApi();
                             if (r.ok && r.status) { setAiStatus(r.status); onToast(`下载完成（${((r.bytes ?? 0) / 1024 / 1024).toFixed(1)} MB）`); }
                             else onToast(`下载失败：${r.error}`);
                           } finally { setMattingBusy(false); }
                         }}
-                      >{mattingBusy ? '下载中…' : '下载轻量抠像模型到 E:'}</button>
+                      >{mattingBusy ? '下载中…' : '下载轻量抠像模型'}</button>
                     ) : (
                       <>
                         {jySlider('羽化', matFeather, 0, 0.5, 0.02, `${Math.round(matFeather * 100)}`, setMatFeather, setMatFeather)}
@@ -1352,7 +1352,7 @@ export function Inspector({
         <div className="modal-backdrop" onClick={() => setShowPresetModal(false)}>
           <div className="modal" onClick={(e) => e.stopPropagation()}>
             <h3>保存到全局「个人预设」</h3>
-            <div className="card-meta">片段预设会用 FFmpeg 精确切出独立小文件存到 E:\Cutroom\data\presets\media\，删掉整集原片也不会丢链。</div>
+            <div className="card-meta">片段预设会用 FFmpeg 精确切出独立小文件存到 <code>data/presets/media/</code>，删掉整集原片也不会丢链。</div>
             <div className="field"><div className="field-head"><span>预设名称</span></div><input className="input" autoFocus value={presetForm.name} onChange={(e) => setPresetForm({ ...presetForm, name: e.target.value })} /></div>
             <div className="grid-2">
               <div className="field"><div className="field-head"><span>类型</span></div>

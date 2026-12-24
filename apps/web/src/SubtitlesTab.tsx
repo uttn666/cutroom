@@ -109,7 +109,7 @@ export function SubtitlesTab({
             : '正在检测本地 AI 运行环境…'}
         </div>
         {aiStatus?.diskFreeGb.c !== undefined && aiStatus.diskFreeGb.c < 5 && (
-          <div style={{ fontSize: 10.5, color: 'var(--amber)' }}>C 盘仅剩 {aiStatus.diskFreeGb.c}GB，新模型将强制存往 E:\Cutroom\models\</div>
+          <div style={{ fontSize: 10.5, color: 'var(--amber)' }}>C 盘仅剩 {aiStatus.diskFreeGb.c}GB，新模型将强制存往 {aiStatus.modelsDir}</div>
         )}
       </div>
 

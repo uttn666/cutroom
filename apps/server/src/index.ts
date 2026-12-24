@@ -78,7 +78,7 @@ const WEB_DIST = path.resolve(__dirname, '..', '..', 'web', 'dist');
 const HOST = '127.0.0.1';
 const PORT = Number(process.env.CUTROOM_PORT ?? 4318);
 
-// Redirect temp/AI/package caches onto E:\Cutroom\ (never C:)
+// Redirect temp/AI/package caches onto the repo directory (never system C:)
 Object.assign(process.env, buildCutroomChildEnv());
 
 ensureSeedDrafts();
@@ -759,7 +759,12 @@ const server = http.createServer(async (req, res) => {
         audit: auditTimeline(session.project),
         missingAssetIds,
         viewState,
-        automation: { host: HOST, port: actualServerPort, mode: 'window' },
+        automation: {
+          host: HOST,
+          port: actualServerPort,
+          mode: 'window',
+          mcpServerPath: path.resolve(getCutroomDataDir(), '..', 'packages', 'mcp', 'dist', 'server.js').replace(/\\/g, '/'),
+        },
       });
       return;
     }
